@@ -443,7 +443,8 @@ only where nested virtualization is offered (GCP, Azure, AWS C8i/M8i/R8i).
    /etc/modprobe.d/zfs.conf` (and the same number in
    `/sys/module/zfs/parameters/zfs_arc_max` to apply it now). On a host
    that is itself a VM, give it fixed RAM, no ballooning.
-2. **Cloud Hypervisor** (v54 or later): from its
+2. **Cloud Hypervisor** (v54 or later; tested with v55.0, which needs a
+   host kernel 6.8 or later): from its
    [release](https://github.com/cloud-hypervisor/cloud-hypervisor/releases),
    `cloud-hypervisor-static` as `/usr/local/bin/cloud-hypervisor` and
    `ch-remote-static` as `/usr/local/bin/ch-remote` (sleep and fork use it).
@@ -492,6 +493,10 @@ only where nested virtualization is offered (GCP, Azure, AWS C8i/M8i/R8i).
      `systemctl enable boxe-front boxed` (they start at the first deploy).
      Both read the settings below; `boxe-front` uses only what it listens
      on.
+   - On Debian and Ubuntu, install `scripts/needrestart-boxe.conf` as
+     `/etc/needrestart/conf.d/boxe.conf`: without it, package updates
+     (`apt upgrade`) restart every running VM after Cloud Hypervisor was
+     updated.
 6. **Settings:** `/etc/boxe/boxed.env` (see `scripts/boxed.env.example` and
    `boxed -help`).
    - **Image:** new VMs start from the newest official boxeuntu, which
@@ -590,6 +595,16 @@ Cloudflare, and nothing listens on the internet.
   in place. Connections through `boxed`'s own listeners for VMs (DNS on
   `10.42.0.1:53`, integrations on `:80`, the LLM gateway on `:2998`) are
   cut by any restart of `boxed`: a streamed model answer stops halfway.
+- **Updating Cloud Hypervisor:** replace the two programs in
+  `/usr/local/bin` (install the new file next to the old one and `mv` it
+  over, so running VMs keep theirs). Nothing restarts: a VM takes the new
+  version the next time it wakes up or restarts, and VMs put to sleep by
+  v54 wake up with v55. Check that one of your VMs does before relying on
+  it across other versions: `ssh boxe sleep <name>`, update, connect.
+- **Rebooting the host:** put the running VMs to sleep first
+  (`ssh boxe sleep <name>`) and they wake up where they were; VMs still
+  running are shut down and boot afresh. After the reboot they stay asleep
+  until someone connects: wake up the servers (`ssh boxe wake <name>`).
 - **From one process to two** (an installation from before `boxe-front`):
   deploy once (it installs `boxe-front.service`), then on the host
   `systemctl stop boxed`, install `boxed.service` from `scripts/`,

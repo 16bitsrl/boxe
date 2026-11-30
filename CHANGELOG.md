@@ -4,6 +4,27 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.4.1 (2026-11-30)
+
+- **A VM that cannot go to sleep keeps running.** When saving a VM failed
+  or took too long (a host disk that stalls), `boxed` could leave the VM
+  paused, answering nobody, and ask it to pause again every minute for
+  days. Now it checks what the hypervisor says before and after, resumes the
+  VM, and tries again after 5 minutes, then later each time; after 5
+  attempts not until someone uses the VM again. A VM found paused is
+  resumed within a minute, also after a restart of `boxed`.
+- **VMs that do not run say so.** `ssh boxe ls`, the panel and the API show
+  `paused` and `unresponsive` (the hypervisor stopped answering:
+  `ssh boxe restart <name>` boots the VM afresh), `/healthz` counts them,
+  and the web address of such a VM tells it instead of "is not answering on
+  port 8000".
+- **Cloud Hypervisor v55.0** is tested: VMs put to sleep by v54 wake up
+  with it. The README tells how to update it and how to reboot a host
+  without rebooting its VMs.
+  - On Debian and Ubuntu hosts, install `scripts/needrestart-boxe.conf` as
+    `/etc/needrestart/conf.d/boxe.conf`: without it, `apt upgrade` restarts
+    every running VM after an update of Cloud Hypervisor.
+
 ## v0.4.0 (2026-11-12)
 
 - **A new desktop in the browser.** `https://<vm>--desktop.<domain>` is now
