@@ -46,6 +46,7 @@ type fakeHost struct {
 	zpool     string                           // what zpool status -x says; "": healthy
 	inVM      func(cmd string) ([]byte, error) // runs the other commands sent to a VM over SSH
 	onSave    func(dir string)                 // runs after the hypervisor saved a VM in dir, as a hypervisor taken over could
+	timeout   map[string]int                   // command prefix -> times it does its work, but too late: its client was killed
 }
 
 // dial connects to a VM: every sshd answers at once, and boxe-agent behind
@@ -102,7 +103,21 @@ func (f *fakeHost) dial(network, addr string, _ time.Duration) (net.Conn, error)
 	return c, nil
 }
 
-func (f *fakeHost) exec(_ time.Duration, name string, args ...string) ([]byte, error) {
+func (f *fakeHost) exec(d time.Duration, name string, args ...string) ([]byte, error) {
+	out, err := f.do(d, name, args...)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cmd := strings.Join(append([]string{name}, args...), " ")
+	for p, n := range f.timeout {
+		if n > 0 && strings.HasPrefix(cmd, p) {
+			f.timeout[p]--
+			return nil, errors.New("signal: killed")
+		}
+	}
+	return out, err
+}
+
+func (f *fakeHost) do(_ time.Duration, name string, args ...string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cmd := strings.Join(append([]string{name}, args...), " ")
@@ -258,6 +273,11 @@ func (f *fakeHost) exec(_ time.Duration, name string, args ...string) ([]byte, e
 				return []byte(`{"state":"Paused"}`), nil
 			}
 			return []byte(`{"state":"Running"}`), nil
+		case "pause":
+			if f.paused[u] {
+				return []byte("Error running command: Server responded with InternalServerError: InvalidStateTransition(Paused, Paused)"), errors.New("exit status 1")
+			}
+			f.paused[u] = true
 		case "resume":
 			delete(f.paused, u)
 		}
@@ -283,7 +303,7 @@ func newFakeHypervisor(t *testing.T) (*Hypervisor, *fakeHost) {
 		t.Fatal(err)
 	}
 	f := &fakeHost{fail: map[string]bool{}, running: map[string]bool{}, failed: map[string]bool{}, paused: map[string]bool{}, cpu: map[string]int64{},
-		agentErr: map[string]string{}, schedule: map[string]string{}, hangUp: map[string]int{}, origin: map[string]string{}, devDir: t.TempDir()}
+		agentErr: map[string]string{}, schedule: map[string]string{}, hangUp: map[string]int{}, origin: map[string]string{}, timeout: map[string]int{}, devDir: t.TempDir()}
 	h := &Hypervisor{BaseSnapshot: "boxe/images/base@base", Dataset: "boxe/vms", Kernel: "vmlinux",
 		ConfigDir: t.TempDir(), SleepDir: t.TempDir(), StateDir: t.TempDir(), HostCA: ca, DevDir: f.devDir, Exec: f.exec, Dial: f.dial}
 	return h, f

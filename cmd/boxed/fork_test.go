@@ -184,3 +184,16 @@ func TestForkDoesNotFollowTheHypervisorsLinks(t *testing.T) {
 	h.Fork(src, VM{Name: "copy", Index: 3, CPUs: 1, Mem: "1G"}, "")
 	unchanged(t, target, "root:x:0:0")
 }
+
+// A pause that times out may still happen: the source must not stay paused.
+func TestForkPauseTimeoutLeavesTheSourceRunning(t *testing.T) {
+	h, f := newFakeHypervisor(t)
+	src := runningVM(t, h, "src")
+	f.timeout[chCmd("src", "pause")] = 1
+	if err := h.Fork(src, VM{Name: "copy", Index: 3, CPUs: 1, Mem: "1G"}, ""); err == nil {
+		t.Fatal("no error")
+	}
+	if f.isPaused("src") {
+		t.Error("the source was left paused")
+	}
+}

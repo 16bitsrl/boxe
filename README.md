@@ -665,6 +665,13 @@ Cloudflare, and nothing listens on the internet.
   the biggest VM, as a power cut. The VM boots again by itself.
 - **After a host reboot:** `boxed` starts every VM again. A VM that fails to
   start shows as `failed` in `ssh boxe ls`; `ssh boxe restart <name>` retries it.
+- **A VM that cannot go to sleep** (the host's disk stalls or is full)
+  keeps running: `boxed` tries again after 5 minutes, then later each time,
+  and after 5 attempts not until someone uses the VM again. If a failed
+  attempt leaves it paused, `boxed` resumes it within a minute; until then it
+  shows as `paused` in `ssh boxe ls`. A VM whose hypervisor stops answering
+  shows as `unresponsive`: `ssh boxe restart <name>` boots it afresh. Both
+  show in `/healthz`.
 
 ## License
 

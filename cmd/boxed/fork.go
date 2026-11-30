@@ -102,7 +102,7 @@ func (h *Hypervisor) saveRunning(src VM, copyName string) (string, error) {
 		return "", err
 	}
 	if _, err := h.chRemote(src.Name, "pause"); err != nil {
-		return "", err
+		return "", h.unpauseAfter(src.Name, err) // it may be paused all the same
 	}
 	snap := fmt.Sprintf("%s@cp-%s-%d", h.ds(src.Name), copyName, time.Now().Unix())
 	err := h.run("zfs", "snapshot", snap)

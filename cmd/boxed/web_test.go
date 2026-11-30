@@ -443,6 +443,11 @@ func TestWebOtherPorts(t *testing.T) {
 	if res := b.do("https://test--3000.boxe.example/", nil); res.StatusCode != http.StatusBadGateway || !strings.Contains(body(res), "port 3000") {
 		t.Errorf("VM down: %d, want 502 naming port 3000", res.StatusCode)
 	}
+	// A VM that does not run says so, not that a port does not answer.
+	wt.web.state = func(string) string { return "paused" }
+	if res := b.do("https://test--3000.boxe.example/", nil); res.StatusCode != http.StatusBadGateway || !strings.Contains(body(res), "test is paused") {
+		t.Errorf("paused VM: %d, want 502 saying it is paused", res.StatusCode)
+	}
 }
 
 // A VM deleted while a request is on its way, its address given to another

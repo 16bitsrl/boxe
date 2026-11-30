@@ -38,6 +38,7 @@ type Web struct {
 	now    func() time.Time
 	health func() []string              // problems for /healthz; nil: always ok
 	wake   func(name string) error      // wakes a sleeping VM; nil: VMs never sleep
+	state  func(name string) string     // a VM's state, as ls shows it; nil: not known
 	busy   func(name string, delta int) // a request to the VM starts (+1) or ends (-1)
 	// ownerEmail is the IdP email of a VM owner (a GitHub user); "" if not
 	// known, and then nobody gets to their agent.
@@ -547,9 +548,23 @@ func (w *Web) proxy(v VM, port int, email string) http.Handler {
 			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, r *http.Request, err error) {
-			http.Error(rw, fmt.Sprintf("%s is not answering on port %d.", v.Name, port), http.StatusBadGateway)
+			http.Error(rw, w.notAnswering(v, port), http.StatusBadGateway)
 		},
 	}
+}
+
+// notAnswering tells a visitor why v's server on port did not answer: the
+// VM does not run, or nothing in it listens there.
+func (w *Web) notAnswering(v VM, port int) string {
+	if w.state != nil {
+		switch w.state(v.Name) {
+		case "paused":
+			return fmt.Sprintf("%s is paused: it could not go to sleep. It resumes by itself within a minute or two; if it does not, restarting it boots it afresh.", v.Name)
+		case "unresponsive":
+			return fmt.Sprintf("%s is not responding. Restarting it boots it afresh.", v.Name)
+		}
+	}
+	return fmt.Sprintf("%s is not answering on port %d.", v.Name, port)
 }
 
 // dialVM connects only while v is still the VM at this address, as the SSH

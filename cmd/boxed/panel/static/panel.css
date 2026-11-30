@@ -112,8 +112,8 @@ table.vms { width: 100%; border-collapse: collapse; }
 .state.is-running { color: var(--green); }
 .state.is-running::before { background: var(--green); }
 .state.is-sleeping::before { background: var(--yellow); }
-.state.is-failed { color: var(--red); }
-.state.is-failed::before { background: var(--red); }
+.state.is-failed, .state.is-paused, .state.is-unresponsive { color: var(--red); }
+.state.is-failed::before, .state.is-paused::before, .state.is-unresponsive::before { background: var(--red); }
 
 .crumbs { font-size: 14px; color: var(--muted); margin-bottom: 14px; }
 .crumbs span { margin: 0 4px; }

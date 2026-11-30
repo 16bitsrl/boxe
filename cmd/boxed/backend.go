@@ -208,7 +208,7 @@ var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy
 // boxed. Everything else in the answer is as proxy makes it.
 func (w *Web) upgrade(rw http.ResponseWriter, r *http.Request, v VM, port int, email string) {
 	fail := func() {
-		http.Error(rw, fmt.Sprintf("%s is not answering on port %d.", v.Name, port), http.StatusBadGateway)
+		http.Error(rw, w.notAnswering(v, port), http.StatusBadGateway)
 	}
 	addr := w.vmAddr(v, port)
 	out := r.Clone(r.Context())

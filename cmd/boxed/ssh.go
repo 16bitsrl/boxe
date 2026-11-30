@@ -458,7 +458,7 @@ type vmJSON struct {
 }
 
 func (b *Box) vmJSON(v VM) vmJSON {
-	j := vmJSON{Name: v.Name, Owner: v.Owner, IP: v.IP(), CPUs: v.CPUs, Mem: v.Mem, State: b.hv.State(v.Name),
+	j := vmJSON{Name: v.Name, Owner: v.Owner, IP: v.IP(), CPUs: v.CPUs, Mem: v.Mem, State: b.vmState(v.Name),
 		Created: v.Created.Format(time.RFC3339), Image: imageName(v.Image), SSH: v.Name + "." + b.hv.SSHSuffix}
 	if d := b.hv.WebDomain; d != "" {
 		j.URL = "https://" + v.Name + "." + d
@@ -1253,14 +1253,14 @@ func (b *Box) problems() []string {
 	if err != nil {
 		p = append(p, "database not readable")
 	}
-	failed := 0
+	states := map[string]int{}
 	for _, v := range vms {
-		if b.hv.State(v.Name) == "failed" {
-			failed++
-		}
+		states[b.vmState(v.Name)]++
 	}
-	if failed > 0 {
-		p = append(p, fmt.Sprintf("%d VM failed", failed))
+	for _, s := range []string{"failed", "paused", "unresponsive"} {
+		if states[s] > 0 {
+			p = append(p, fmt.Sprintf("%d VM %s", states[s], s))
+		}
 	}
 	if b.hv.MinFree > 0 {
 		if free, err := b.hv.FreeSpace(); err != nil || free < b.hv.MinFree {

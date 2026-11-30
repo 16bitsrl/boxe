@@ -707,3 +707,166 @@ func TestWakeRefusesAStrangeSnapshot(t *testing.T) {
 		}()
 	}
 }
+
+func (f *fakeHost) count(prefix string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.cmds {
+		if strings.HasPrefix(c, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *fakeHost) isPaused(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.paused[unit(name)]
+}
+
+func chCmd(name, cmd string) string { return "ch-remote --api-socket " + sock(name) + " " + cmd }
+
+// A snapshot that takes longer than boxed waits goes on in the hypervisor:
+// its client is killed, the VM is saved all the same. The VM runs on, and
+// what was saved is not a snapshot to wake up from later.
+func TestSleepTimeoutLeavesTheVMRunning(t *testing.T) {
+	for _, cmd := range []string{"pause", "snapshot"} {
+		t.Run(cmd, func(t *testing.T) {
+			h, f := newFakeHypervisor(t)
+			v := runningVM(t, h, "test")
+			f.timeout[chCmd("test", cmd)] = 1
+			if err := h.Sleep(v); err == nil {
+				t.Fatal("no error")
+			}
+			if f.isPaused("test") {
+				t.Error("the VM was left paused")
+			}
+			if entries, _ := os.ReadDir(h.sleepDir("test")); len(entries) != 0 || h.Sleeping("test") {
+				t.Errorf("a snapshot was left behind for a VM that runs on: %v", entries)
+			}
+		})
+	}
+}
+
+// A VM a failed attempt left paused goes to sleep from where it is: asking
+// the hypervisor to pause it again only fails.
+func TestSleepOfAPausedVM(t *testing.T) {
+	h, f := newFakeHypervisor(t)
+	v := runningVM(t, h, "test")
+	f.paused[unit("test")] = true
+	if err := h.Sleep(v); err != nil {
+		t.Fatal(err)
+	}
+	if f.ran(chCmd("test", "pause")) {
+		t.Error("paused a VM that was paused already")
+	}
+	if s := h.State("test"); s != "sleeping" {
+		t.Errorf("state %q, want sleeping", s)
+	}
+}
+
+// The host's disk stalls while an idle VM goes to sleep: the snapshot times
+// out and the hypervisor, still busy writing it, does not take the resume.
+// Once it answers again the VM runs on, instead of staying paused while
+// boxed asks it to pause again every minute (boxe1, 2026-11-28).
+func TestVMLeftPausedByAFailedSleepRunsAgain(t *testing.T) {
+	c := newCLI(t, "alice")
+	b, f := c.box, c.host
+	b.sleepAfter = 30 * time.Minute
+	c.must("alice", "new stalled")
+	f.timeout[chCmd("stalled", "snapshot")] = 1
+	f.fail[chCmd("stalled", "resume")] = true
+	now := time.Now()
+	tick := 0
+	for ; tick < 35 && !f.isPaused("stalled"); tick++ {
+		b.sleepIdle(now.Add(time.Duration(tick) * time.Minute))
+	}
+	if !f.isPaused("stalled") {
+		t.Fatal("the VM never went to sleep")
+	}
+	var list []vmJSON
+	c.json("alice", "ls --json", &list)
+	if list[0].State != "paused" {
+		t.Errorf("ls shows a VM that does not run as %q, want paused", list[0].State)
+	}
+	if p := strings.Join(b.problems(), "; "); !strings.Contains(p, "1 VM paused") {
+		t.Errorf("health does not tell: %q", p)
+	}
+	f.mu.Lock()
+	delete(f.fail, chCmd("stalled", "resume")) // the disk answers again
+	f.mu.Unlock()
+	b.sleepIdle(now.Add(time.Duration(tick) * time.Minute))
+	if f.isPaused("stalled") {
+		t.Fatal("the VM is still paused")
+	}
+	c.json("alice", "ls --json", &list)
+	if list[0].State != "running" {
+		t.Errorf("state %q, want running", list[0].State)
+	}
+	if n := f.count(chCmd("stalled", "pause")); n != 1 {
+		t.Errorf("asked the hypervisor to pause %d times, want 1", n)
+	}
+}
+
+// A VM that cannot be put to sleep is tried again later and later, a few
+// times: not every minute for days. Someone using it starts it over.
+func TestFailingSleepBacksOff(t *testing.T) {
+	c := newCLI(t, "alice")
+	b, f := c.box, c.host
+	b.sleepAfter = 30 * time.Minute
+	c.must("alice", "new stubborn")
+	f.fail[chCmd("stubborn", "snapshot")] = true
+	now := time.Now()
+	at := func(m int) time.Time { return now.Add(time.Duration(m) * time.Minute) }
+	for i := range 2 * 24 * 60 {
+		b.sleepIdle(at(i))
+	}
+	if n := f.count(chCmd("stubborn", "snapshot")); n != maxSleepFails {
+		t.Errorf("%d attempts in two days, want %d", n, maxSleepFails)
+	}
+	if f.isPaused("stubborn") || b.hv.State("stubborn") != "running" {
+		t.Error("the VM does not run")
+	}
+	// Used again, and the snapshot works: it sleeps when idle, as usual.
+	f.mu.Lock()
+	delete(f.fail, chCmd("stubborn", "snapshot"))
+	f.mu.Unlock()
+	b.busy("stubborn", 1)
+	b.busy("stubborn", -1)
+	for i := range 40 {
+		b.sleepIdle(time.Now().Add(time.Duration(i) * time.Minute))
+	}
+	if s := b.hv.State("stubborn"); s != "sleeping" {
+		t.Errorf("state %q, want sleeping", s)
+	}
+}
+
+// A hypervisor that stops answering shows: in ls and in the host's health.
+func TestUnresponsiveVMShows(t *testing.T) {
+	c := newCLI(t, "alice")
+	b, f := c.box, c.host
+	c.must("alice", "new hung")
+	f.fail[chCmd("hung", "info")] = true
+	now := time.Now()
+	var list []vmJSON
+	b.sleepIdle(now)
+	if c.json("alice", "ls --json", &list); list[0].State != "running" {
+		t.Errorf("state %q after one answer missed, want running", list[0].State)
+	}
+	for i := 1; i < 5; i++ {
+		b.sleepIdle(now.Add(time.Duration(i) * time.Minute))
+	}
+	if c.json("alice", "ls --json", &list); list[0].State != "unresponsive" {
+		t.Errorf("state %q, want unresponsive", list[0].State)
+	}
+	if p := strings.Join(b.problems(), "; "); !strings.Contains(p, "1 VM unresponsive") {
+		t.Errorf("health does not tell: %q", p)
+	}
+	delete(f.fail, chCmd("hung", "info"))
+	b.sleepIdle(now.Add(5 * time.Minute))
+	if c.json("alice", "ls --json", &list); list[0].State != "running" {
+		t.Errorf("state %q once it answers again, want running", list[0].State)
+	}
+}
