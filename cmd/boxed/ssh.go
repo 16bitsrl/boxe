@@ -54,7 +54,8 @@ type Box struct {
 
 	llm *Gateway // nil: no LLM gateway
 
-	updates *Updates // official images; nil: off
+	updates  *Updates // official images; nil: off
+	diskWarn int      // /healthz tells when the system disk or the pool is this full, in percent; 0: never
 
 	// front is boxed -front, which holds the users' connections (front.go);
 	// nil: this process does.
@@ -1269,6 +1270,19 @@ func (b *Box) problems() []string {
 	}
 	if state := b.hv.PoolState(); state != "" {
 		p = append(p, "ZFS pool not healthy ("+state+")")
+	}
+	if b.diskWarn > 0 {
+		if _, pct, err := b.hv.diskFree("/"); err == nil && pct >= b.diskWarn {
+			p = append(p, fmt.Sprintf("system disk %d%% full", pct))
+		}
+		if pct := b.hv.poolFull(); pct >= b.diskWarn {
+			p = append(p, fmt.Sprintf("pool of the VM disks %d%% full", pct))
+		}
+	}
+	if b.updates != nil {
+		if why := b.updates.problem(); why != "" {
+			p = append(p, "image update: "+why)
+		}
 	}
 	if since := time.Since(b.keys.LastOK()); since > 24*time.Hour {
 		p = append(p, fmt.Sprintf("GitHub keys not refreshed for %s", since.Round(time.Hour)))

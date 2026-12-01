@@ -12,7 +12,9 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,6 +27,11 @@ import (
 // downloads it, makes an image of it (build-base.sh) and the default for new
 // VMs. An installation whose default is an image of its own keeps it: it
 // builds its images itself.
+//
+// A download writes gigabytes to the host's disks. It does not start
+// without room for them (spaceFor), a failed one is tried again later each
+// time and maxTries times in all (failedDownload), and -image-update-hours
+// keeps the loop's downloads to the hours when the writes disturb nobody.
 
 // The default an update or an admin chose, and the -base it was chosen
 // over: once an admin points -base somewhere else, -base wins again.
@@ -39,11 +46,35 @@ type Updates struct {
 	Registry string // its base URL; "": https://<host of Repo>
 	Script   string // build-base.sh, as installed on the host
 	Client   *http.Client
+	From, To int // the hours of the day the loop downloads in, e.g. 1 and 5; both 0: any
+
+	now func() time.Time // nil: time.Now
 
 	run    sync.Mutex // one check or download at a time
 	mu     sync.Mutex
 	status updateStatus
+	failed string    // the version whose download failed last
+	tries  int       // how many times in a row
+	again  time.Time // when the loop tries it again
+	retry  time.Time // when the loop looks again, if sooner than usual
+	said   string    // what the log last said is in the way, not to say it every hour
 }
+
+// maxTries is how many times the loop downloads a version that keeps
+// failing: after 1, 2, 4 and 8 hours, then not until an admin asks
+// (ssh boxe images update) or a newer version is published.
+const maxTries = 5
+
+// Room a download takes, in times the compressed size the registry tells.
+// Measured on boxeuntu 20261107 to 20261130 (2.5 GB compressed): Docker
+// keeps the compressed layers and unpacks them next to them, 8.1 GB in all
+// (3.3 times); the image made of it holds 5.8 GB (2.4 times), 3.8 GB in a
+// pool with lz4.
+const (
+	dockerRoom  = 4
+	poolRoom    = 3
+	dockerSpare = 2 << 30 // left free on Docker's disk after a download
+)
 
 // updateStatus is what the host page shows about the updates.
 type updateStatus struct {
@@ -52,6 +83,7 @@ type updateStatus struct {
 	Getting   string    // the version being downloaded
 	Note      string    // why the updates do nothing here
 	Err       string    // the last check or download failed
+	Stuck     bool      // Err is about a download, and stays until somebody does something: it shows on /healthz
 }
 
 func (u *Updates) Status() updateStatus {
@@ -66,6 +98,130 @@ func (u *Updates) set(change func(*updateStatus)) {
 	change(&u.status)
 }
 
+func (u *Updates) clock() time.Time {
+	if u.now != nil {
+		return u.now()
+	}
+	return time.Now()
+}
+
+// problem is what keeps the newest image from being downloaded, if it
+// takes somebody to solve it; "" if nothing.
+func (u *Updates) problem() string {
+	if s := u.Status(); s.Stuck {
+		return s.Err
+	}
+	return ""
+}
+
+// say logs what is in the way of a download (what) once, not at every check.
+func (u *Updates) say(what, msg string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.said != what {
+		u.said = what
+		log.Printf("images: %s", msg)
+	}
+}
+
+// updateHours reads -image-update-hours: "1-5" is from 1:00 to 5:00, "22-4"
+// goes over midnight, "" is any time.
+func updateHours(flag string) (from, to int, err error) {
+	if flag == "" {
+		return 0, 0, nil
+	}
+	a, b, ok := strings.Cut(flag, "-")
+	from, errA := strconv.Atoi(a)
+	to, errB := strconv.Atoi(b)
+	if !ok || errA != nil || errB != nil || from < 0 || from > 23 || to < 0 || to > 24 || from == to {
+		return 0, 0, fmt.Errorf("-image-update-hours %q: want <from>-<to>, hours of the day, e.g. 1-5", flag)
+	}
+	return from, to, nil
+}
+
+// inHours is whether the loop may download at t.
+func (u *Updates) inHours(t time.Time) bool {
+	switch h := t.Hour(); {
+	case u.From == u.To:
+		return true
+	case u.From < u.To:
+		return u.From <= h && h < u.To
+	default:
+		return h >= u.From || h < u.To
+	}
+}
+
+// nextHours is when the hours the loop may download in next begin.
+func (u *Updates) nextHours(t time.Time) time.Time {
+	start := time.Date(t.Year(), t.Month(), t.Day(), u.From, 0, 0, 0, t.Location())
+	if !start.After(t) {
+		start = start.AddDate(0, 0, 1)
+	}
+	return start
+}
+
+// hold is why the loop does not download version now ("": it may), and
+// sets when it looks again.
+func (u *Updates) hold(version string, now time.Time) string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.failed == version {
+		if u.tries >= maxTries {
+			return u.status.Err // gave up: the host page keeps saying it
+		}
+		if now.Before(u.again) {
+			u.retry = u.again
+			return u.status.Err
+		}
+	}
+	if !u.inHours(now) {
+		u.retry = u.nextHours(now)
+		u.status.Note = fmt.Sprintf("%s is published: it is downloaded between %d:00 and %d:00", shortVersion(version), u.From, u.To)
+		return u.status.Note
+	}
+	return ""
+}
+
+// failedDownload counts a failed download of version and says, in the log
+// and on the host page, when the next try is or that there is none.
+func (u *Updates) failedDownload(version string, err error) {
+	why := failureReason(err)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.failed != version {
+		u.failed, u.tries = version, 0
+	}
+	u.tries++
+	short := shortVersion(version)
+	if u.tries >= maxTries {
+		u.status.Err = fmt.Sprintf("gave up on %s after %d tries: %s (ssh boxe images update tries again)", short, u.tries, why)
+	} else {
+		wait := time.Hour << (u.tries - 1)
+		u.again = u.clock().Add(wait)
+		u.retry = u.again
+		u.status.Err = fmt.Sprintf("could not download %s: %s (try %d of %d, the next in %s)", short, why, u.tries, maxTries,
+			strings.TrimSuffix(wait.String(), "0m0s"))
+	}
+	u.status.Stuck = true
+	// Docker's words once, then a line a try.
+	if u.tries == 1 {
+		log.Printf("images: %s: %v", version, err)
+	}
+	log.Printf("images: %s", u.status.Err)
+}
+
+// failureReason is why a download failed, in a few words for the host page:
+// the log has the command and what it printed.
+func failureReason(err error) string {
+	switch msg := err.Error(); {
+	case strings.Contains(msg, "no space left on device"):
+		return "the disk is full"
+	case strings.HasPrefix(msg, "docker pull"):
+		return "the download failed"
+	}
+	return "making the image failed"
+}
+
 // Name is the image the updates are for, e.g. boxeuntu.
 func (u *Updates) Name() string { return path.Base(u.Repo) }
 
@@ -77,19 +233,15 @@ var tagVersion = regexp.MustCompile(`^[0-9]{8}(-[0-9]+)?$`)
 // published lists the versions in the registry, oldest first, as image
 // versions (boxeuntu-20261110).
 func (u *Updates) published(ctx context.Context) ([]string, error) {
-	host, repo, ok := strings.Cut(u.Repo, "/")
-	if !ok {
-		return nil, fmt.Errorf("-image-updates %q: want <registry>/<repository>", u.Repo)
-	}
-	base := u.Registry
-	if base == "" {
-		base = "https://" + host
+	base, err := u.api()
+	if err != nil {
+		return nil, err
 	}
 	baseURL, err := url.Parse(base)
 	if err != nil {
 		return nil, err
 	}
-	next := base + "/v2/" + repo + "/tags/list?n=1000"
+	next := base + "/tags/list?n=1000"
 	var token string
 	var versions []string
 	for pages := 0; next != "" && pages < 100; pages++ {
@@ -122,6 +274,103 @@ func (u *Updates) published(ctx context.Context) ([]string, error) {
 	return versions, nil
 }
 
+// api is the registry's address for the repository: https://ghcr.io/v2/16bitsrl/boxeuntu.
+func (u *Updates) api() (string, error) {
+	host, repo, ok := strings.Cut(u.Repo, "/")
+	if !ok {
+		return "", fmt.Errorf("-image-updates %q: want <registry>/<repository>", u.Repo)
+	}
+	base := u.Registry
+	if base == "" {
+		base = "https://" + host
+	}
+	return base + "/v2/" + repo, nil
+}
+
+// manifestTypes are the descriptions of an image the registry may answer
+// with: one image, or one for each architecture.
+const manifestTypes = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, " +
+	"application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
+
+// size is how much there is to download of a published version: its
+// layers, compressed.
+func (u *Updates) size(ctx context.Context, version string) (int64, error) {
+	base, err := u.api()
+	if err != nil {
+		return 0, err
+	}
+	var token string
+	ref := shortVersion(version)
+	for depth := 0; depth < 2; depth++ {
+		resp, err := u.get(ctx, base+"/manifests/"+ref, &token)
+		if err != nil {
+			return 0, err
+		}
+		var m struct {
+			Layers    []struct{ Size int64 }
+			Manifests []struct {
+				Digest   string
+				Platform struct{ Architecture, OS string }
+			}
+		}
+		err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&m)
+		resp.Body.Close()
+		if err != nil {
+			return 0, fmt.Errorf("%s:%s: %w", u.Repo, ref, err)
+		}
+		ref = ""
+		for _, im := range m.Manifests {
+			if im.Platform.OS == "linux" && im.Platform.Architecture == runtime.GOARCH {
+				ref = im.Digest
+			}
+		}
+		if ref != "" {
+			continue // the image for this host's architecture
+		}
+		var size int64
+		for _, l := range m.Layers {
+			size += l.Size
+		}
+		if size > 0 {
+			return size, nil
+		}
+		break
+	}
+	return 0, fmt.Errorf("%s:%s: no image for linux/%s", u.Repo, shortVersion(version), runtime.GOARCH)
+}
+
+// spaceFor is what the host lacks to download an image of size bytes,
+// compressed, and make an image of it; "" if it has the room. Docker
+// unpacks it on its disk, build-base.sh exports that into the pool.
+func (b *Box) spaceFor(size int64) string {
+	h := b.hv
+	dir := "/var/lib/docker"
+	if out, err := h.exec(10*time.Second, "docker", "info", "-f", "{{.DockerRootDir}}"); err == nil && strings.HasPrefix(string(out), "/") {
+		dir = strings.TrimSpace(string(out))
+	}
+	free, _, err := h.diskFree(dir)
+	if err != nil {
+		log.Printf("images: %v", err)
+		return "could not tell the free space in " + dir
+	}
+	// With containerd's image store (Docker 29) the layers are there.
+	if f, _, err := h.diskFree("/var/lib/containerd"); err == nil && f < free {
+		free = f
+	}
+	if need := dockerRoom*size + dockerSpare; free < need {
+		return fmt.Sprintf("it needs %s in %s, %s is free", sizeOf(need), dir, sizeOf(free))
+	}
+	free, err = h.FreeSpace()
+	if err != nil {
+		log.Printf("images: %v", err)
+		return "could not tell the free space in the pool of the VM disks"
+	}
+	if need := poolRoom*size + h.MinFree; free < need {
+		return fmt.Sprintf("it needs %s in the pool of the VM disks, %s is free", sizeOf(need), sizeOf(free))
+	}
+	return ""
+}
+
 // get fetches from the registry, with the anonymous token it asks for.
 func (u *Updates) get(ctx context.Context, target string, token *string) (*http.Response, error) {
 	for try := 0; ; try++ {
@@ -129,6 +378,7 @@ func (u *Updates) get(ctx context.Context, target string, token *string) (*http.
 		if err != nil {
 			return nil, err
 		}
+		req.Header.Set("Accept", manifestTypes)
 		if *token != "" {
 			req.Header.Set("Authorization", "Bearer "+*token)
 		}
@@ -247,27 +497,45 @@ func (b *Box) setDefault(snapshot string) error {
 	return nil
 }
 
-// UpdateLoop checks for a new official image every so often, sooner again
-// after a failure.
+// UpdateLoop checks for a new official image every so often, and sooner
+// when something is waiting: a failed download for its next try, a new
+// image for its hours or for room on the disks.
 func (b *Box) UpdateLoop(first, every time.Duration) {
 	time.Sleep(first)
 	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-		msg, err := b.updateImage(ctx, true)
-		cancel()
-		wait := every
-		// An admin's download may still be running, and fail.
-		if err != nil || strings.HasPrefix(msg, "Already") {
-			wait = min(every, time.Hour)
-		}
-		time.Sleep(wait)
+		time.Sleep(b.autoUpdate(every))
 	}
+}
+
+// autoUpdate is one round of the loop; it returns how long until the next.
+func (b *Box) autoUpdate(every time.Duration) time.Duration {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	msg, err := b.update(ctx, true, true)
+	cancel()
+	u := b.updates
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	switch {
+	case strings.HasPrefix(msg, "Already"): // an admin's download may still be running, and fail
+		return min(every, time.Hour)
+	case !u.retry.IsZero():
+		return min(every, max(u.retry.Sub(u.clock()), time.Minute))
+	case err != nil && !u.status.Stuck: // the registry did not answer
+		return min(every, time.Hour)
+	}
+	return every
 }
 
 // updateImage looks for an official image newer than the host's and
 // downloads it: before returning with wait, else in the background. It
 // says what it found or did.
 func (b *Box) updateImage(ctx context.Context, wait bool) (string, error) {
+	return b.update(ctx, wait, false)
+}
+
+// update is updateImage for an admin, or for the loop (auto), which waits
+// for its hours and between the tries of a download that fails.
+func (b *Box) update(ctx context.Context, wait, auto bool) (string, error) {
 	u := b.updates
 	if !u.run.TryLock() {
 		if g := u.Status().Getting; g != "" {
@@ -281,14 +549,21 @@ func (b *Box) updateImage(ctx context.Context, wait bool) (string, error) {
 			u.run.Unlock()
 		}
 	}()
+	unreachable := func(err error) (string, error) {
+		log.Printf("images: updates: %v", err)
+		u.set(func(s *updateStatus) {
+			if !s.Stuck { // a download that failed says more
+				s.Err = "could not reach " + u.Repo
+			}
+		})
+		return "", hostErrorf("could not reach %s", u.Repo)
+	}
 	versions, err := u.published(ctx)
 	if errors.Is(err, errNotPublished) {
 		versions, err = nil, nil
 	}
 	if err != nil {
-		log.Printf("images: updates: %v", err)
-		u.set(func(s *updateStatus) { s.Err = "could not reach " + u.Repo })
-		return "", hostErrorf("could not reach %s", u.Repo)
+		return unreachable(err)
 	}
 	newest := ""
 	if len(versions) > 0 {
@@ -299,7 +574,14 @@ func (b *Box) updateImage(ctx context.Context, wait bool) (string, error) {
 	if n, _, _ := imageOf(def); n != u.Name() {
 		note = fmt.Sprintf("the default image is %s, not %s: it is not updated", def, u.Name())
 	}
-	u.set(func(s *updateStatus) { s.Checked, s.Published, s.Note, s.Err = time.Now(), newest, note, "" })
+	now := u.clock()
+	u.mu.Lock()
+	u.status.Checked, u.status.Published, u.status.Note = now, newest, note
+	u.retry = time.Time{}
+	if u.failed != newest || newest == "" || note != "" { // else the download that failed still stands
+		u.status.Err, u.status.Stuck, u.failed, u.tries = "", false, "", 0
+	}
+	u.mu.Unlock()
 	if newest == "" {
 		return fmt.Sprintf("No %s published yet at %s (or not public).\n", u.Name(), u.Repo), nil
 	}
@@ -313,23 +595,42 @@ func (b *Box) updateImage(ctx context.Context, wait bool) (string, error) {
 	}
 	for _, v := range local {
 		if n, _, _ := imageOf(v); n == u.Name() && !versionLess(v, newest) {
+			u.set(func(s *updateStatus) { s.Err, s.Stuck = "", false })
 			return fmt.Sprintf("Up to date: the newest %s published is %s.\n", u.Name(), shortVersion(newest)), nil
 		}
+	}
+
+	if auto {
+		if why := u.hold(newest, now); why != "" {
+			return strings.ToUpper(why[:1]) + why[1:] + ".\n", nil
+		}
+	}
+	size, err := u.size(ctx, newest)
+	if err != nil {
+		return unreachable(err)
+	}
+	if lacks := b.spaceFor(size); lacks != "" {
+		msg := fmt.Sprintf("not enough disk space for %s %s: %s", u.Name(), shortVersion(newest), lacks)
+		u.mu.Lock()
+		u.status.Err, u.status.Stuck = msg, true
+		u.failed, u.tries = "", 0 // nothing was written: it starts as soon as there is room
+		u.retry = now.Add(time.Hour)
+		u.mu.Unlock()
+		u.say("no room for "+newest, msg+" (checking every hour)")
+		return "", hostErrorf("%s", msg)
 	}
 
 	u.set(func(s *updateStatus) { s.Getting = newest })
 	get := func() error {
 		err := b.getImage(newest)
-		u.set(func(s *updateStatus) {
-			s.Getting = ""
-			if err != nil {
-				s.Err = "could not download " + shortVersion(newest)
-			}
-		})
+		u.set(func(s *updateStatus) { s.Getting = "" })
 		if err != nil {
-			log.Printf("images: %s: %v", newest, err)
-			return hostErrorf("could not download %s %s", u.Name(), shortVersion(newest))
+			u.failedDownload(newest, err)
+			return hostErrorf("%s", u.Status().Err)
 		}
+		u.mu.Lock()
+		u.status.Err, u.status.Stuck, u.failed, u.tries, u.said = "", false, "", 0, ""
+		u.mu.Unlock()
 		return nil
 	}
 	if wait {
@@ -375,10 +676,9 @@ func (b *Box) getImage(version string) error {
 	if err := h.script(2*time.Hour, u.Script, local, ds); err != nil {
 		return err
 	}
-	// The image has it all; build images FROM it pull it again.
-	if err := h.run("docker", "rmi", local); err != nil {
-		log.Printf("images: %v", err)
-	}
+	// It stays in Docker: the next version downloads only the layers that
+	// changed (a quarter of boxeuntu, from 20261112 to 20261130), and images
+	// are built FROM it. pruneBuilds removes it once a newer one is here.
 	if err := b.setDefault(ds + "@base"); err != nil {
 		return err
 	}
@@ -408,6 +708,14 @@ func (h *Hypervisor) script(d time.Duration, name string, args ...string) error 
 }
 
 // shortVersion is a version without its image's name: 20261110-2.
+// sizeOf is size, for a number of bytes that is never unknown.
+func sizeOf(n int64) string {
+	if n <= 0 {
+		return "0"
+	}
+	return size(n)
+}
+
 func shortVersion(version string) string {
 	name, date, _ := imageOf(version)
 	if date == "" {

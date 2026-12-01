@@ -130,9 +130,10 @@ func TestOldImageWithMoreOnItStays(t *testing.T) {
 	}
 }
 
-// The Docker images an admin built them from go too, once their image is
-// gone and a newer one of the same name exists: one being built (newer than
-// any image, or with an image still to come) and anything else stay.
+// The Docker images an admin built them from go once a newer image of the
+// same name exists, also while VMs still use theirs (a VM needs the image,
+// not what it was built from): the default's, one being built (newer than
+// any image) and anything else stay. So do what builds left untagged.
 func TestOldBuildsGoWithTheirImage(t *testing.T) {
 	c := newCLI(t, "alice", "dave")
 	c.box.keys.admins = map[string]bool{"dave": true}
@@ -166,7 +167,7 @@ func TestOldBuildsGoWithTheirImage(t *testing.T) {
 	}
 
 	out := c.must("dave", "images prune")
-	for _, gone := range []string{"boxeuntu:20261030", "boxeuntu:20261107", "laravel:20261107"} {
+	for _, gone := range []string{"boxeuntu:20261030", "boxeuntu:20261105-3", "boxeuntu:20261107", "laravel:20261107"} {
 		if !c.host.ran("docker rmi " + gone) {
 			t.Errorf("kept %s, whose image is gone", gone)
 		}
@@ -174,7 +175,7 @@ func TestOldBuildsGoWithTheirImage(t *testing.T) {
 			t.Errorf("prune does not say it removed %s:\n%s", gone, out)
 		}
 	}
-	want := []string{"ghcr.io/boldsoftware/exeuntu:latest", "<none>:<none>", "boxeuntu:20261105-3",
+	want := []string{"ghcr.io/boldsoftware/exeuntu:latest", "<none>:<none>",
 		"boxeuntu:20261107-2", "boxeuntu:20261108", "laravel:20261107-2", "other:20261101", "boxeuntu:latest"}
 	if strings.Join(c.host.builds, " ") != strings.Join(want, " ") {
 		t.Errorf("builds left: %v\nwant %v", c.host.builds, want)
@@ -182,13 +183,15 @@ func TestOldBuildsGoWithTheirImage(t *testing.T) {
 	if c.host.ran("zfs destroy") {
 		t.Errorf("deleted an image in use or the newest: %v", c.host.cmds)
 	}
+	if !c.host.ran("docker image prune -f --filter until=24h") {
+		t.Errorf("left what old builds left behind: %v", c.host.cmds)
+	}
 
-	// Once its last VM is gone, the old image goes, and its build with it.
+	// Once its last VM is gone, the old image goes too.
 	c.must("alice", "rm a1")
 	out = c.must("dave", "images prune")
-	if !c.host.ran("zfs destroy boxe/images/boxeuntu-20261105-3@base") || !c.host.ran("docker rmi boxeuntu:20261105-3") ||
-		!strings.Contains(out, "boxeuntu-20261105-3") {
-		t.Errorf("the old image or its build stayed:\n%s\n%v", out, c.host.cmds)
+	if !c.host.ran("zfs destroy boxe/images/boxeuntu-20261105-3@base") || !strings.Contains(out, "boxeuntu-20261105-3") {
+		t.Errorf("the old image stayed:\n%s\n%v", out, c.host.cmds)
 	}
 	if out = c.must("dave", "images prune"); !strings.Contains(out, "Nothing to remove") {
 		t.Errorf("prune with nothing left:\n%s", out)

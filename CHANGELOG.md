@@ -4,6 +4,35 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## Unreleased
+
+- **Image updates no longer fill the disk or retry forever.** On a host
+  with a full disk, `boxed` downloaded the new boxeuntu every hour, wrote
+  more than 1 GB each time, failed, and logged the same line again. Now it
+  reads the size of the image first and does not start without room for it
+  (about 12 GB on Docker's disk and 8 GB in the pool for today's boxeuntu):
+  the host page and `/healthz` say what is missing, and the download starts
+  by itself once there is room. A download that fails for another reason is
+  tried again after 1, 2, 4 and 8 hours, then not until a newer image is
+  published or an admin runs `ssh boxe images update`.
+- **Fewer writes for an update.** The newest downloaded image stays in
+  Docker, so the next update downloads only the layers that changed (a
+  quarter of the image between the last two releases) instead of all of
+  it. `-image-update-hours 1-5` keeps automatic downloads to those hours of
+  the day.
+- **Old Docker images go sooner.** A Docker image older than the newest
+  image of its name is removed even while VMs use the image made of it (a
+  VM never needs it), except the default's; so is what builds left untagged
+  more than a day ago. Image versions are kept as before: the default, the
+  one before it, and every one a VM uses.
+- **`/healthz` warns about full disks:** when the system disk or the pool
+  of the VM disks is 90% full (`-disk-warn`).
+- **The hypervisors' output no longer goes to `/var/log/syslog`.** A stuck
+  hypervisor wrote 15 GB there in eight minutes and filled the disk of a
+  host. To upgrade a host whose rsyslog copies the journal, install
+  `scripts/rsyslog-boxe.conf` as `/etc/rsyslog.d/10-boxe.conf` and restart
+  rsyslog.
+
 ## v0.4.1 (2026-11-30)
 
 - **A VM that cannot go to sleep keeps running.** When saving a VM failed

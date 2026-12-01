@@ -47,6 +47,10 @@ type fakeHost struct {
 	inVM      func(cmd string) ([]byte, error) // runs the other commands sent to a VM over SSH
 	onSave    func(dir string)                 // runs after the hypervisor saved a VM in dir, as a hypervisor taken over could
 	timeout   map[string]int                   // command prefix -> times it does its work, but too late: its client was killed
+	sysFree   int64                            // bytes free on the system disk; 0: plenty
+	sysPct    int                              // how full the system disk is, in percent
+	poolFree  int64                            // bytes free in the pool; 0: plenty
+	poolPct   int                              // how full the pool is, in percent
 }
 
 // dial connects to a VM: every sshd answers at once, and boxe-agent behind
@@ -128,6 +132,22 @@ func (f *fakeHost) do(_ time.Duration, name string, args ...string) ([]byte, err
 		}
 	}
 	switch {
+	case name == "df":
+		free := f.sysFree
+		if free == 0 {
+			free = 500 << 30
+		}
+		return []byte(fmt.Sprintf("       Avail Use%%\n%d  %d%%\n", free, f.sysPct)), nil
+	case strings.HasPrefix(cmd, "docker info"):
+		return []byte("/var/lib/docker\n"), nil
+	case strings.HasPrefix(cmd, "zpool list"):
+		return []byte(fmt.Sprintln(f.poolPct)), nil
+	case strings.HasPrefix(cmd, "zfs list -Hp -o avail"):
+		free := f.poolFree
+		if free == 0 {
+			free = 500 << 30
+		}
+		return []byte(fmt.Sprintln(free)), nil
 	case name == "zpool":
 		if f.zpool != "" {
 			return []byte(f.zpool), nil
@@ -217,6 +237,8 @@ func (f *fakeHost) do(_ time.Duration, name string, args ...string) ([]byte, err
 		return []byte(strings.Join(out, "\n") + "\n"), nil
 	case strings.HasPrefix(cmd, "docker images"):
 		return []byte(strings.Join(f.builds, "\n") + "\n"), nil
+	case strings.HasPrefix(cmd, "docker tag"):
+		f.builds = append(f.builds, args[len(args)-1])
 	case strings.HasPrefix(cmd, "docker rmi"):
 		kept := f.builds[:0]
 		for _, b := range f.builds {

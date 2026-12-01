@@ -36,6 +36,8 @@ func main() {
 		hostKey     = flag.String("vm-key", "/etc/boxe/id_ed25519.pub", "the host's public key, added to every VM")
 		base        = flag.String("base", "boxe/images/boxeuntu@base", "snapshot new VMs are cloned from, until a newer official image is downloaded (-image-updates) or an admin picks another (ssh boxe images default)")
 		updatesRepo = flag.String("image-updates", "ghcr.io/16bitsrl/boxeuntu", "where the official images are published: boxed downloads a newer one every day and makes it the default, if the default is one of them; empty: never")
+		hours       = flag.String("image-update-hours", "", "hours of the day boxed downloads a new official image in, e.g. 1-5 for 1:00 to 5:00 in the host's time zone (22-4 goes over midnight): a download writes several GB to the host's disks; empty: as soon as it is published. ssh boxe images update downloads at once")
+		diskWarn    = flag.Int("disk-warn", 90, "/healthz and the host page tell when the system disk or the pool of the VM disks is this full, in percent; 0: never")
 		buildBase   = flag.String("build-base", "/usr/local/sbin/boxe-build-base", "scripts/build-base.sh as installed, which makes an image of a downloaded one")
 		dataset     = flag.String("dataset", "boxe/vms", "ZFS dataset holding the VM disks")
 		kernel      = flag.String("kernel", "/var/lib/boxe/kernels/vmlinux-7.2.8-boxe", "guest kernel")
@@ -158,9 +160,14 @@ func main() {
 	if *sockets != "" {
 		b.front = &frontClient{sock: filepath.Join(*sockets, frontSock)}
 	}
+	b.diskWarn = *diskWarn
 	b.loadDefault()
 	if *updatesRepo != "" {
-		b.updates = &Updates{Repo: *updatesRepo, Script: *buildBase, Client: &http.Client{Timeout: time.Minute}}
+		from, to, err := updateHours(*hours)
+		if err != nil {
+			log.Fatal(err)
+		}
+		b.updates = &Updates{Repo: *updatesRepo, Script: *buildBase, Client: &http.Client{Timeout: time.Minute}, From: from, To: to}
 	}
 	// The VMs' network, as boxe-net.service made br0 (BOXE_SUBNET).
 	if err := vmNetFromBridge(); err != nil {

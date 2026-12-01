@@ -329,6 +329,40 @@ func (h *Hypervisor) FreeSpace() (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
 }
 
+// diskFree is how many bytes are free in the filesystem holding path, and
+// how full it is, in percent.
+func (h *Hypervisor) diskFree(path string) (free int64, pct int, err error) {
+	out, err := h.exec(10*time.Second, "df", "-B1", "--output=avail,pcent", path)
+	if err != nil {
+		return 0, 0, err
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	f := strings.Fields(lines[len(lines)-1])
+	if len(f) != 2 {
+		return 0, 0, fmt.Errorf("df %s: %q", path, out)
+	}
+	if free, err = strconv.ParseInt(f[0], 10, 64); err != nil {
+		return 0, 0, fmt.Errorf("df %s: %q", path, out)
+	}
+	pct, _ = strconv.Atoi(strings.TrimSuffix(f[1], "%"))
+	return free, pct, nil
+}
+
+// poolFull is how full the ZFS pool of the VM disks is, in percent; -1 if
+// unknown.
+func (h *Hypervisor) poolFull() int {
+	pool, _, _ := strings.Cut(h.Dataset, "/")
+	out, err := h.exec(10*time.Second, "zpool", "list", "-Hp", "-o", "capacity", pool)
+	if err != nil {
+		return -1
+	}
+	pct, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return -1
+	}
+	return pct
+}
+
 // PoolState is "" if the ZFS pool of the VM disks is healthy, else its
 // state as zpool status says it (DEGRADED, SUSPENDED...), or "unknown".
 func (h *Hypervisor) PoolState() string {

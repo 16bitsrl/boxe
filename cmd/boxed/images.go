@@ -221,9 +221,12 @@ func (b *Box) pruneVersions() (removed []string) {
 	return removed
 }
 
-// pruneBuilds deletes the Docker images (<name>:<version>) whose image
-// version is gone while a newer one of that name exists. One with no image
-// yet, newer than every image of its name, may be a build in progress.
+// pruneBuilds deletes the Docker images (<name>:<version>) older than the
+// newest image of their name, and what builds left untagged more than a day
+// ago. A VM is a clone of its image, not of the Docker image that was
+// exported into it, so these go even while VMs use their image. The
+// default's and -base's stay (other images are built FROM them), and one
+// newer than every image of its name, which may be a build in progress.
 func (h *Hypervisor) pruneBuilds() (removed []string) {
 	out, err := h.exec(30*time.Second, "docker", "images", "--format", "{{.Repository}}:{{.Tag}}")
 	if err != nil {
@@ -237,24 +240,31 @@ func (h *Hypervisor) pruneBuilds() (removed []string) {
 		log.Printf("images: %v", err)
 		return nil
 	}
-	exists, newest := map[string]bool{}, map[string]string{}
+	newest := map[string]string{}
 	for _, v := range versions {
 		name, _, _ := imageOf(v)
-		exists[v], newest[name] = true, v // oldest first
+		newest[name] = v // oldest first
 	}
 	for _, build := range strings.Fields(string(out)) {
 		repo, tag, _ := strings.Cut(build, ":")
 		v := repo + "-" + tag
-		if name, date, _ := imageOf(v); date == "" || name != repo || exists[v] ||
-			newest[name] == "" || !versionLess(v, newest[name]) {
+		if name, date, _ := imageOf(v); date == "" || name != repo ||
+			newest[name] == "" || !versionLess(v, newest[name]) ||
+			h.snapshot(v) == h.Base() || h.snapshot(v) == h.BaseSnapshot {
 			continue
 		}
 		if err := h.run("docker", "rmi", build); err != nil {
 			log.Printf("images: %v", err)
 			continue
 		}
-		log.Printf("images: removed the build %s, its image is gone", build)
+		log.Printf("images: removed the build %s, a newer %s exists", build, repo)
 		removed = append(removed, build)
+	}
+	out, err = h.exec(2*time.Minute, "docker", "image", "prune", "-f", "--filter", "until=24h")
+	if err != nil {
+		log.Printf("images: %v", err)
+	} else if _, freed, ok := strings.Cut(string(out), "Total reclaimed space: "); ok && !strings.HasPrefix(freed, "0B") {
+		log.Printf("images: removed what old builds left in Docker (%s)", strings.TrimSpace(freed))
 	}
 	return removed
 }

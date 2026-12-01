@@ -497,12 +497,19 @@ only where nested virtualization is offered (GCP, Azure, AWS C8i/M8i/R8i).
      `/etc/needrestart/conf.d/boxe.conf`: without it, package updates
      (`apt upgrade`) restart every running VM after Cloud Hypervisor was
      updated.
+   - Where rsyslog copies the journal to `/var/log/syslog` (Ubuntu does),
+     install `scripts/rsyslog-boxe.conf` as `/etc/rsyslog.d/10-boxe.conf`
+     and restart rsyslog: the output of the VMs' hypervisors then stays in
+     the journal, which limits it. Without it a hypervisor stuck in a loop
+     can fill the disk of the host in minutes.
 6. **Settings:** `/etc/boxe/boxed.env` (see `scripts/boxed.env.example` and
    `boxed -help`).
    - **Image:** new VMs start from the newest official boxeuntu, which
      `boxed` downloads (step 4; `-image-updates`, empty to turn it off).
      An image of your own: `-base boxe/images/<name>-<date>@base`; a
      default that is not boxeuntu is never replaced by an update.
+     A download writes several GB to the host's disks:
+     `-image-update-hours 1-5` keeps it to those hours of the day.
    - **Sleep and fork** are off until you set `-sleep-dir /boxe/sleep`;
      add `-sleep-after 30m` to put unused VMs to sleep.
    - **SSH:** `boxed` joins your [Tailscale](https://tailscale.com) tailnet
@@ -669,8 +676,20 @@ Cloudflare, and nothing listens on the internet.
   - To remove someone, delete the line and run `boxed -revoke <email>`.
     Their VMs stay until an admin deletes them.
 - **Health:** `https://<domain>/healthz` answers `ok`, or 503 with what needs
-  attention: failed VMs, low disk, a ZFS pool not healthy, stale GitHub keys,
-  an old backup. Point any uptime monitor at it.
+  attention: failed VMs, low disk, a system disk or a pool 90% full
+  (`-disk-warn`), a ZFS pool not healthy, an image update that cannot be
+  downloaded, stale GitHub keys, an old backup. Point any uptime monitor at
+  it.
+- **Image updates and disk space:** a new boxeuntu takes about 4 times its
+  compressed size on Docker's disk (some 12 GB free for today's 2.5 GB) and
+  3 times in the pool. Without that room `boxed` does not start the
+  download, and says what is missing on the host page and in `/healthz`. A
+  download that fails is tried again after 1, 2, 4 and 8 hours, then not
+  until a newer image is published or an admin runs `ssh boxe images update`.
+  The newest downloaded image stays in Docker, so that the next one
+  downloads only the layers that changed. Docker images older than the
+  newest image of their name, and what builds left untagged over a day ago,
+  are removed; image versions stay as long as a VM uses them.
 - **Logs:** `journalctl -u boxed`, `journalctl -u boxe-front` and
   `journalctl -u boxe-vm-<name>` (the VM's console).
 - **RAM:** VMs are given the RAM they ask for, as the host has it, up to
