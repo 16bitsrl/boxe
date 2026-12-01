@@ -3,7 +3,8 @@ name: Image
 # Builds boxeuntu and publishes it as ghcr.io/16bitsrl/boxeuntu:<date>[-n].
 # Every installation of boxe downloads a new version within a day and starts
 # new VMs from it, so this runs only when the image changes on main. By hand
-# on another branch it builds and checks the image without publishing it.
+# on another branch it publishes to boxeuntu-test, which no host reads: the
+# summary of the run then tells how many layers that build changed.
 on:
   push:
     branches: [main]
@@ -26,7 +27,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/16bitsrl/boxeuntu
+  IMAGE: ${{ github.ref == 'refs/heads/main' && 'ghcr.io/16bitsrl/boxeuntu' || 'ghcr.io/16bitsrl/boxeuntu-test' }}
+  # The build cache, kept in the registry: a runner starts with none, and a
+  # step found in the cache keeps its layer, digest included, so hosts do
+  # not download it again. Not a version: boxed only takes tags that are dates.
+  CACHE: ${{ github.ref == 'refs/heads/main' && 'ghcr.io/16bitsrl/boxeuntu' || 'ghcr.io/16bitsrl/boxeuntu-test' }}:buildcache
 
 jobs:
   image:
@@ -42,10 +47,12 @@ jobs:
           go-version-file: go.mod
 
       - name: Tools of the image
+        # -trimpath and -buildvcs=false: the same sources make the same
+        # binary, and so the same layer, whatever the commit.
         run: |
           go test ./cmd/boxeuntu/... ./cmd/boxe-computer/...
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o image/boxeuntu ./cmd/boxeuntu
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o image/boxe-computer ./cmd/boxe-computer
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o image/boxeuntu ./cmd/boxeuntu
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o image/boxe-computer ./cmd/boxe-computer
 
       - name: Room for the image
         # exeuntu and boxeuntu take some 16 GB, more than the runner has free.
@@ -59,13 +66,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # A builder that reads and writes the cache in the registry and pushes
+      # the layers as it made them (docker push would compress them again).
+      - uses: docker/setup-buildx-action@v3
+
       - name: Build
         run: |
-          docker build --build-arg BOXE_SOURCE="$(git describe --tags --always)" \
-            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
-            --label org.opencontainers.image.revision=${{ github.sha }} \
-            --label org.opencontainers.image.licenses=Apache-2.0 \
-            -t boxeuntu:build image/
+          build() {
+            docker buildx build --build-arg BOXE_SOURCE="$(git describe --tags --always)" \
+              --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+              --label org.opencontainers.image.revision=${{ github.sha }} \
+              --label org.opencontainers.image.licenses=Apache-2.0 \
+              --cache-from "type=registry,ref=$CACHE" --provenance=false "$@" image/
+          }
+          declare -f build > "$RUNNER_TEMP/build.sh"
+          build --load -t boxeuntu:build
           # What boxe needs from it.
           docker run --rm --entrypoint sh boxeuntu:build -c \
             'set -e; id boxedev; for f in boxeuntu boxe-computer boxe-init; do test -x /usr/local/bin/$f; done; test -x /usr/bin/xdotool
@@ -75,7 +90,6 @@ jobs:
               cat /etc/boxe-image'
 
       - name: Publish
-        if: github.ref == 'refs/heads/main'
         run: |
           # A second image the same day is <date>-2: a published tag is never
           # replaced, or hosts that have it would not see the new one.
@@ -87,8 +101,14 @@ jobs:
             echo "Could not tell whether $IMAGE:$tag exists: $out" >&2
             exit 1
           fi
-          docker tag boxeuntu:build "$IMAGE:$tag"
-          docker tag boxeuntu:build "$IMAGE:latest"
-          docker push "$IMAGE:$tag"
-          docker push "$IMAGE:latest"
-          echo "Published $IMAGE:$tag" >> "$GITHUB_STEP_SUMMARY"
+          layers() { docker buildx imagetools inspect --raw "$1" | jq -r '.layers[] | "\(.digest) \(.size)"' | sort; }
+          layers "$IMAGE:latest" > "$RUNNER_TEMP/before" || : > "$RUNNER_TEMP/before"
+          # The same build again, all from the builder's cache: only the push.
+          . "$RUNNER_TEMP/build.sh"
+          build -t "$IMAGE:$tag" -t "$IMAGE:latest" --push --cache-to "type=registry,ref=$CACHE,mode=max"
+          {
+            echo "Published $IMAGE:$tag"
+            # What a host that has the version before downloads of this one.
+            layers "$IMAGE:$tag" | comm -13 "$RUNNER_TEMP/before" - |
+              awk '{ n++; s += $2 } END { printf "New layers: %d, %.1f MB compressed\n", n, s / 1e6 }'
+          } >> "$GITHUB_STEP_SUMMARY"
