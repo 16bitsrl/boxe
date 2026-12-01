@@ -60,9 +60,8 @@ RUN --mount=type=bind,source=boxeuntu,target=/usr/local/bin/boxeuntu \
 
 # Google Chrome, under Google's terms. Pinned: it is the largest layer we
 # add (some 230 MB), and "the latest when the image is built" made it a new
-# one at every version. To update: take Version and SHA256 of
-# google-chrome-stable from
-# https://dl.google.com/linux/chrome/deb/dists/stable/main/binary-amd64/Packages
+# one at every version. scripts/bump-chrome.sh moves it to the current
+# stable: run it before every change that publishes a new image.
 FROM scratch AS chrome
 ADD --checksum=sha256:a656b2db00a8cb7f13a1d754f6aad91f84014906452c6dfb7f3ead93035da03b \
     https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.88-1_amd64.deb /chrome.deb
