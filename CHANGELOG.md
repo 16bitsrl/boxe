@@ -4,7 +4,7 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
-## Unreleased
+## v0.5.0 (2026-12-01)
 
 - **Image updates no longer fill the disk or retry forever.** On a host
   with a full disk, `boxed` downloaded the new boxeuntu every hour, wrote
