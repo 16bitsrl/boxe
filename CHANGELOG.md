@@ -4,6 +4,15 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.6.0 (2026-12-02)
+
+- **Servers come back by themselves after a host reboot.** A VM with
+  `keep-awake` on that is asleep when `boxed` starts is woken up, where it
+  was. Before, it slept until someone connected to it. So rebooting a host
+  is: put the running VMs to sleep, reboot. A VM kept awake that you put
+  to sleep by hand also wakes up the next time `boxed` restarts: turn
+  `keep-awake` off to keep it asleep.
+
 ## v0.5.1 (2026-12-02)
 
 Fixes from a review of v0.4.1 and v0.5.0.
