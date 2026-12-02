@@ -4,6 +4,14 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.6.1 (2026-12-02)
+
+- **Image updates download again.** Since v0.5.0 `boxed` cleaned up Docker's
+  untagged images every minute, which also cancels the downloads in
+  progress: every image update that took longer than a minute failed
+  ("commit failed: rename ... no such file or directory"). Now that cleanup
+  runs once a download is done, and with `ssh boxe images prune`.
+
 ## v0.6.0 (2026-12-02)
 
 - **Servers come back by themselves after a host reboot.** A VM with
