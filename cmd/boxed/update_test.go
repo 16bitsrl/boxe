@@ -575,3 +575,39 @@ func TestDiskFillingUp(t *testing.T) {
 		}
 	}
 }
+
+// The images may have less room than the VM disks (a quota): that is where
+// the image is made.
+func TestImageUpdateNeedsSpaceForImages(t *testing.T) {
+	r := newFakeRegistry(t, []string{"20261130"})
+	c := updatesCLI(t, r)
+	c.host.mu.Lock()
+	c.host.imagesFree = 4 << 30
+	c.host.mu.Unlock()
+	c.box.autoUpdate(24 * time.Hour)
+	if s := c.box.hostImage(); !strings.Contains(s.Err, "4.0G is free") || pulls(c) != 0 {
+		t.Errorf("no room for images: %q, %d downloads", s.Err, pulls(c))
+	}
+}
+
+// A check that began within the hours and ends after them does not start
+// the download.
+func TestImageUpdateHoursEndWhileChecking(t *testing.T) {
+	r := newFakeRegistry(t, []string{"20261130"})
+	c := updatesCLI(t, r)
+	u := c.box.updates
+	u.now = func() time.Time {
+		if c.host.ran("docker info") { // the free space was looked at: time went by
+			return time.Date(2026, 12, 1, 5, 0, 30, 0, time.UTC)
+		}
+		return time.Date(2026, 12, 1, 4, 59, 50, 0, time.UTC)
+	}
+	var err error
+	if u.From, u.To, err = updateHours("2-5"); err != nil {
+		t.Fatal(err)
+	}
+	c.box.autoUpdate(24 * time.Hour)
+	if pulls(c) != 0 {
+		t.Errorf("downloaded after 5:00: %v", c.host.cmds)
+	}
+}

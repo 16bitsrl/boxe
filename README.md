@@ -652,9 +652,10 @@ Cloudflare, and nothing listens on the internet.
   built from (`<name>:<date>`). These stay: the default image, the version
   of its name just before it (to go back to), the image `-base` names, the
   newest version of each name, and a Docker image newer than every version
-  of its name, which may still be on its way. A downloaded image keeps no
-  copy in Docker: to build an image from it, as laravel is, use
-  `--build-arg BASE=ghcr.io/16bitsrl/boxeuntu:<date>`. `ssh boxe images prune` does it at
+  of its name, which may still be on its way. So an older base image is
+  no longer in Docker even while VMs or other images still use it: to
+  build on one again, as laravel is, name the published one
+  (`--build-arg BASE=ghcr.io/16bitsrl/boxeuntu:<date>`). `ssh boxe images prune` does it at
   once and says what it removed.
 - **Backups:**
   - Every night `boxe-backup.timer` saves the state (database, keys, host

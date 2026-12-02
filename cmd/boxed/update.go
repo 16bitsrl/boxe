@@ -365,8 +365,18 @@ func (b *Box) spaceFor(size int64) string {
 		log.Printf("images: %v", err)
 		return "could not tell the free space in the pool of the VM disks"
 	}
-	if need := poolRoom*size + h.MinFree; free < need {
+	need := poolRoom*size + h.MinFree
+	if free < need {
 		return fmt.Sprintf("it needs %s in the pool of the VM disks, %s is free", sizeOf(need), sizeOf(free))
+	}
+	// The image is made next to the others, which may have less room than
+	// the VM disks (a quota).
+	if free, err = h.freeIn(h.imageParent()); err != nil {
+		log.Printf("images: %v", err)
+		return "could not tell the free space in " + h.imageParent()
+	}
+	if free < need {
+		return fmt.Sprintf("it needs %s in %s, %s is free", sizeOf(need), h.imageParent(), sizeOf(free))
 	}
 	return ""
 }
@@ -618,6 +628,12 @@ func (b *Box) update(ctx context.Context, wait, auto bool) (string, error) {
 		u.mu.Unlock()
 		u.say("no room for "+newest, msg+" (checking every hour)")
 		return "", hostErrorf("%s", msg)
+	}
+	// Looking took time, on a host that is slow: the hours may be over.
+	if auto {
+		if why := u.hold(newest, u.clock()); why != "" {
+			return strings.ToUpper(why[:1]) + why[1:] + ".\n", nil
+		}
 	}
 
 	u.set(func(s *updateStatus) { s.Getting = newest })

@@ -19,38 +19,39 @@ import (
 // fakeHost stands in for the commands boxed runs on the host (zfs, systemctl,
 // ip, nft, ssh): it records them and fails the ones it is told to.
 type fakeHost struct {
-	mu        sync.Mutex
-	cmds      []string
-	fail      map[string]bool  // command prefix -> fails
-	running   map[string]bool  // unit -> active
-	failed    map[string]bool  // unit -> failed
-	paused    map[string]bool  // unit -> hypervisor restored, VM not resumed yet
-	cpu       map[string]int64 // unit -> CPU time used, in ns
-	devDir    string
-	agent     []string                         // commands boxe-agent got, as "<vm> <command>"
-	noAgent   bool                             // VMs from an image without boxe-agent
-	agentErr  map[string]string                // command -> error boxe-agent answers
-	hangUp    map[string]int                   // "vm command" -> times boxe-agent hangs up without answering
-	schedule  map[string]string                // vm -> what boxe-agent answers to schedule, after ok
-	stall     chan struct{}                    // if set, boxe-agent answers schedule once it is closed
-	noShelley bool                             // Shelley in the VM does not answer
-	noModels  bool                             // nobody added a model to Shelley yet
-	origin    map[string]string                // clone -> snapshot it was made from
-	images    []string                         // snapshots under the images dataset
-	sources   map[string]string                // image snapshot -> its boxe:source
-	builds    []string                         // Docker images on the host, as repository:tag
-	mem       map[string]int64                 // unit -> RAM it takes, in bytes
-	disk      string                           // zfs list of the VM disks: name, referenced
-	onSSH     func()                           // runs once, when something next waits for a VM's sshd
-	journal   map[string]string                // unit -> what its process printed, as journalctl shows it
-	zpool     string                           // what zpool status -x says; "": healthy
-	inVM      func(cmd string) ([]byte, error) // runs the other commands sent to a VM over SSH
-	onSave    func(dir string)                 // runs after the hypervisor saved a VM in dir, as a hypervisor taken over could
-	timeout   map[string]int                   // command prefix -> times it does its work, but too late: its client was killed
-	sysFree   int64                            // bytes free on the system disk; 0: plenty
-	sysPct    int                              // how full the system disk is, in percent
-	poolFree  int64                            // bytes free in the pool; 0: plenty
-	poolPct   int                              // how full the pool is, in percent
+	mu         sync.Mutex
+	cmds       []string
+	fail       map[string]bool  // command prefix -> fails
+	running    map[string]bool  // unit -> active
+	failed     map[string]bool  // unit -> failed
+	paused     map[string]bool  // unit -> hypervisor restored, VM not resumed yet
+	cpu        map[string]int64 // unit -> CPU time used, in ns
+	devDir     string
+	agent      []string                         // commands boxe-agent got, as "<vm> <command>"
+	noAgent    bool                             // VMs from an image without boxe-agent
+	agentErr   map[string]string                // command -> error boxe-agent answers
+	hangUp     map[string]int                   // "vm command" -> times boxe-agent hangs up without answering
+	schedule   map[string]string                // vm -> what boxe-agent answers to schedule, after ok
+	stall      chan struct{}                    // if set, boxe-agent answers schedule once it is closed
+	noShelley  bool                             // Shelley in the VM does not answer
+	noModels   bool                             // nobody added a model to Shelley yet
+	origin     map[string]string                // clone -> snapshot it was made from
+	images     []string                         // snapshots under the images dataset
+	sources    map[string]string                // image snapshot -> its boxe:source
+	builds     []string                         // Docker images on the host, as repository:tag
+	mem        map[string]int64                 // unit -> RAM it takes, in bytes
+	disk       string                           // zfs list of the VM disks: name, referenced
+	onSSH      func()                           // runs once, when something next waits for a VM's sshd
+	journal    map[string]string                // unit -> what its process printed, as journalctl shows it
+	zpool      string                           // what zpool status -x says; "": healthy
+	inVM       func(cmd string) ([]byte, error) // runs the other commands sent to a VM over SSH
+	onSave     func(dir string)                 // runs after the hypervisor saved a VM in dir, as a hypervisor taken over could
+	timeout    map[string]int                   // command prefix -> times it does its work, but too late: its client was killed
+	sysFree    int64                            // bytes free on the system disk; 0: plenty
+	sysPct     int                              // how full the system disk is, in percent
+	poolFree   int64                            // bytes free in the pool; 0: plenty
+	imagesFree int64                            // bytes free for the images, if less than in the pool; 0: as the pool
+	poolPct    int                              // how full the pool is, in percent
 }
 
 // dial connects to a VM: every sshd answers at once, and boxe-agent behind
@@ -146,6 +147,9 @@ func (f *fakeHost) do(_ time.Duration, name string, args ...string) ([]byte, err
 		free := f.poolFree
 		if free == 0 {
 			free = 500 << 30
+		}
+		if f.imagesFree != 0 && strings.HasSuffix(cmd, "/images") {
+			free = f.imagesFree
 		}
 		return []byte(fmt.Sprintln(free)), nil
 	case name == "zpool":

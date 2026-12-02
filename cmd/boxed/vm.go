@@ -321,8 +321,12 @@ var terminalCodes = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]|[\x0
 func plainText(s string) string { return terminalCodes.ReplaceAllString(s, "") }
 
 // FreeSpace is what the VM dataset's pool has left, in bytes.
-func (h *Hypervisor) FreeSpace() (int64, error) {
-	out, err := h.exec(10*time.Second, "zfs", "list", "-Hp", "-o", "avail", h.Dataset)
+func (h *Hypervisor) FreeSpace() (int64, error) { return h.freeIn(h.Dataset) }
+
+// freeIn is what dataset can still take, in bytes: its pool's free space,
+// or less with a quota.
+func (h *Hypervisor) freeIn(dataset string) (int64, error) {
+	out, err := h.exec(10*time.Second, "zfs", "list", "-Hp", "-o", "avail", dataset)
 	if err != nil {
 		return 0, err
 	}
