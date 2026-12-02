@@ -611,3 +611,31 @@ func TestImageUpdateHoursEndWhileChecking(t *testing.T) {
 		t.Errorf("downloaded after 5:00: %v", c.host.cmds)
 	}
 }
+
+// `docker image prune` also deletes the leases of the pulls in progress, and
+// with them what they downloaded so far: run every minute, it made every
+// download longer than that fail. So the loop leaves it alone, and what
+// builds left untagged goes once a download is done.
+func TestPruneLeavesDownloadsAlone(t *testing.T) {
+	r := newFakeRegistry(t, []string{"20261110"})
+	c := updatesCLI(t, r)
+	c.box.pruneImages() // what the loop runs
+	if c.host.ran("docker image prune") {
+		t.Fatalf("the loop prunes Docker, a download in progress would fail: %v", c.host.cmds)
+	}
+	c.box.autoUpdate(24 * time.Hour)
+	pull, prune := -1, -1
+	c.host.mu.Lock()
+	for i, cmd := range c.host.cmds {
+		if strings.HasPrefix(cmd, "docker pull") {
+			pull = i
+		}
+		if strings.HasPrefix(cmd, "docker image prune -f --filter until=24h") {
+			prune = i
+		}
+	}
+	c.host.mu.Unlock()
+	if pull < 0 || prune < pull {
+		t.Errorf("pull at %d, prune at %d: %v", pull, prune, c.host.cmds)
+	}
+}

@@ -690,8 +690,9 @@ Cloudflare, and nothing listens on the internet.
   until a newer image is published or an admin runs `ssh boxe images update`.
   The newest downloaded image stays in Docker, so that the next one
   downloads only the layers that changed. Docker images older than the
-  newest image of their name, and what builds left untagged over a day ago,
-  are removed; image versions stay as long as a VM uses them.
+  newest image of their name are removed, and what builds left untagged
+  over a day ago goes after each download and with `ssh boxe images prune`;
+  image versions stay as long as a VM uses them.
 - **Logs:** `journalctl -u boxed`, `journalctl -u boxe-front` and
   `journalctl -u boxe-vm-<name>` (the VM's console).
 - **RAM:** VMs are given the RAM they ask for, as the host has it, up to

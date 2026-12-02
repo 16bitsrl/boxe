@@ -222,8 +222,7 @@ func (b *Box) pruneVersions() (removed []string) {
 }
 
 // pruneBuilds deletes the Docker images (<name>:<version>) older than the
-// newest image of their name, and what builds left untagged more than a day
-// ago. A VM is a clone of its image, not of the Docker image that was
+// newest image of their name. A VM is a clone of its image, not of the Docker image that was
 // exported into it, so these go even while VMs use their image. The
 // default's and -base's stay (other images are built FROM them), and one
 // newer than every image of its name, which may be a build in progress.
@@ -260,11 +259,20 @@ func (h *Hypervisor) pruneBuilds() (removed []string) {
 		log.Printf("images: removed the build %s, a newer %s exists", build, repo)
 		removed = append(removed, build)
 	}
-	out, err = h.exec(2*time.Minute, "docker", "image", "prune", "-f", "--filter", "until=24h")
+	return removed
+}
+
+// pruneUntagged deletes what builds left untagged in Docker more than a day
+// ago. Never while something is pulling: `docker image prune` also deletes
+// the leases of the pulls in progress, and with them what they downloaded
+// so far, so the pull fails.
+func (h *Hypervisor) pruneUntagged() {
+	out, err := h.exec(2*time.Minute, "docker", "image", "prune", "-f", "--filter", "until=24h")
 	if err != nil {
-		log.Printf("images: %v", err)
+		if !errors.Is(err, exec.ErrNotFound) {
+			log.Printf("images: %v", err)
+		}
 	} else if _, freed, ok := strings.Cut(string(out), "Total reclaimed space: "); ok && !strings.HasPrefix(freed, "0B") {
 		log.Printf("images: removed what old builds left in Docker (%s)", strings.TrimSpace(freed))
 	}
-	return removed
 }

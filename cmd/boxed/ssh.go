@@ -650,6 +650,13 @@ func (b *Box) cmdImagesAdmin(o output, user string, args []string) error {
 // versions no VM uses and nobody can pick, and the Docker images of those.
 func (b *Box) cmdPrune(o output) error {
 	images, builds := b.pruneImages()
+	// Not while an image is being downloaded: see pruneUntagged.
+	if u := b.updates; u == nil {
+		b.hv.pruneUntagged()
+	} else if u.run.TryLock() {
+		b.hv.pruneUntagged()
+		u.run.Unlock()
+	}
 	var text strings.Builder
 	for _, v := range images {
 		fmt.Fprintf(&text, "removed the image %s\n", v)

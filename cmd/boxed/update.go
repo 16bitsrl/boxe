@@ -699,6 +699,7 @@ func (b *Box) getImage(version string) error {
 		return err
 	}
 	log.Printf("images: downloaded %s, new VMs start from it", version)
+	h.pruneUntagged() // the pull is over
 	return nil
 }
 
