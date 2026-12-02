@@ -4,6 +4,27 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.5.1 (2026-12-02)
+
+Fixes from a review of v0.4.1 and v0.5.0.
+
+- **A sleep that `boxed` did not finish is finished.** If `boxed` stopped
+  after a VM was saved and before its hypervisor ended, the VM stayed
+  paused in the host's RAM and showed as `running` until someone connected
+  to it. Now `boxed` ends the hypervisor within a minute and the VM shows
+  as `sleeping`.
+- **A paused VM runs on even if its sleep directory cannot be cleaned.**
+  A file there that could not be deleted kept the VM paused at every try.
+- **A copy that times out leaves a snapshot being written alone**, as a
+  sleep does: the source runs on once its hypervisor answers again.
+- **Using a VM over SSH on a host with `boxed -front`, or waking it up,
+  gives sleeping its tries back** after five failed attempts. Before, only
+  web requests and direct SSH did.
+- **Image updates look at the room the images have**, not only at the VM
+  disks': the two differ when the datasets have quotas.
+- **`-image-update-hours` is checked again right before the download**, so
+  a check that began at 4:59 does not start one after 5:00.
+
 ## v0.5.0 (2026-12-01)
 
 - **Image updates no longer fill the disk or retry forever.** On a host
