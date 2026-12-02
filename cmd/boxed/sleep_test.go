@@ -870,3 +870,72 @@ func TestUnresponsiveVMShows(t *testing.T) {
 		t.Errorf("state %q once it answers again, want running", list[0].State)
 	}
 }
+
+// A boxed that stopped after the snapshot was whole and before the
+// hypervisor ended leaves a VM that is saved and paused: the next boxed
+// ends its hypervisor, and it sleeps.
+func TestSleepLeftHalfwayIsFinished(t *testing.T) {
+	c := newCLI(t, "alice")
+	b, f := c.box, c.host
+	c.must("alice", "new halfway")
+	h := b.hv
+	if _, err := h.chRemote("halfway", "pause"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.chRemote("halfway", "snapshot", "file://"+h.sleepDir("halfway")); err != nil {
+		t.Fatal(err)
+	}
+	if err := markSaved(h.sleepDir("halfway")); err != nil {
+		t.Fatal(err)
+	}
+	b.sleepIdle(time.Now())
+	if s := h.State("halfway"); s != "sleeping" {
+		t.Errorf("state %q, want sleeping", s)
+	}
+	if f.ran(chCmd("halfway", "resume")) {
+		t.Error("a saved VM ran on: its snapshot is no longer its memory")
+	}
+}
+
+// What cannot be deleted from the sleep directory does not keep a paused
+// VM from running on.
+func TestUnpauseDespiteLeftovers(t *testing.T) {
+	h, f := newFakeHypervisor(t)
+	runningVM(t, h, "test")
+	if _, err := h.chRemote("test", "pause"); err != nil {
+		t.Fatal(err)
+	}
+	stuck := filepath.Join(h.sleepDir("test"), "stuck")
+	if err := os.MkdirAll(filepath.Join(stuck, "file"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(stuck, 0o500)
+	t.Cleanup(func() { os.Chmod(stuck, 0o700) })
+	if err := h.forgetSleep("test"); err == nil {
+		t.Skip("everything can be deleted here (root?)")
+	}
+	h.Unpause("test")
+	if f.isPaused("test") {
+		t.Error("the VM is still paused")
+	}
+}
+
+// A connection through boxed -front, or a wake, is use too: sleeping gets
+// its tries back.
+func TestUseThroughTheFrontEndsTheBackoff(t *testing.T) {
+	c := newCLI(t, "alice")
+	b := c.box
+	c.must("alice", "new stubborn")
+	now := time.Now()
+	v, _ := b.store.Get("stubborn")
+	for range maxSleepFails {
+		b.sleepFailed(v, now, fmt.Errorf("disk full"))
+	}
+	b.busy("stubborn", 0)
+	b.actMu.Lock()
+	may := b.act["stubborn"].mayRetrySleep(time.Now())
+	b.actMu.Unlock()
+	if !may {
+		t.Error("still backing off after it was used")
+	}
+}

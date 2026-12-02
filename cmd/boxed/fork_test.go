@@ -197,3 +197,28 @@ func TestForkPauseTimeoutLeavesTheSourceRunning(t *testing.T) {
 		t.Error("the source was left paused")
 	}
 }
+
+// A snapshot that timed out may still be written: until the hypervisor
+// answers again, its sleep directory is left alone.
+func TestForkSnapshotTimeoutLeavesTheDirectoryAlone(t *testing.T) {
+	h, f := newFakeHypervisor(t)
+	src := runningVM(t, h, "src")
+	f.timeout[chCmd("src", "snapshot")] = 1
+	f.fail[chCmd("src", "info")] = true
+	if err := h.Fork(src, VM{Name: "copy", Index: 3, CPUs: 1, Mem: "1G"}, ""); err == nil {
+		t.Fatal("no error")
+	}
+	if entries, _ := os.ReadDir(h.sleepDir("src")); len(entries) == 0 {
+		t.Error("the directory was emptied under a hypervisor that may still write there")
+	}
+	delete(f.fail, chCmd("src", "info"))
+	if err := h.Unpause("src"); err != nil {
+		t.Fatal(err)
+	}
+	if f.isPaused("src") {
+		t.Error("the source was left paused")
+	}
+	if entries, _ := os.ReadDir(h.sleepDir("src")); len(entries) != 0 {
+		t.Error("an abandoned snapshot was left behind")
+	}
+}

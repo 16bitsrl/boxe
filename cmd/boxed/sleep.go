@@ -85,19 +85,25 @@ func (h *Hypervisor) Sleep(v VM) error {
 	if err := markSaved(h.sleepDir(v.Name)); err != nil {
 		return h.unpauseAfter(v.Name, err)
 	}
+	h.endVMM(v.Name)
+	return nil
+}
+
+// endVMM ends the hypervisor of a VM that is saved. If it does not end,
+// the VM shows as running and checkVMM tries again.
+func (h *Hypervisor) endVMM(name string) {
 	// The hypervisor exits by itself, which the unit takes as a clean end.
-	if _, err := h.chRemote(v.Name, "shutdown-vmm"); err != nil {
-		h.run("systemctl", "stop", unit(v.Name))
+	if _, err := h.chRemote(name, "shutdown-vmm"); err != nil {
+		h.run("systemctl", "stop", unit(name))
 	}
-	for i := 0; h.Running(v.Name); i++ {
+	for i := 0; h.Running(name); i++ {
 		if i == 100 {
-			h.run("systemctl", "stop", unit(v.Name))
+			h.run("systemctl", "stop", unit(name))
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	h.run("systemctl", "reset-failed", unit(v.Name))
-	return nil
+	h.run("systemctl", "reset-failed", unit(name))
 }
 
 // errLeftPaused: the VM could not be saved, and does not run either. Its
@@ -127,9 +133,9 @@ func (h *Hypervisor) Unpause(name string) error {
 	if h.Sleeping(name) {
 		return nil
 	}
-	if err := h.forgetSleep(name); err != nil {
-		return err
-	}
+	// As much as can be deleted: what stays is no snapshot, and must not
+	// keep the VM from running on.
+	h.forgetSleep(name)
 	if state != "Paused" {
 		return nil
 	}
@@ -389,7 +395,8 @@ const noAnswerChecks = 3
 
 // checkVMM looks at what v's hypervisor says of it, for a VM that should
 // be running. Paused, it was left so by a sleep or a fork that failed: it
-// runs on. Its state shows in ls and the panel until it does.
+// runs on; with a whole snapshot, its sleep is finished. Its state shows in
+// ls and the panel until it runs.
 func (b *Box) checkVMM(v VM, now time.Time) {
 	state, err := b.hv.vmmState(v.Name)
 	health := ""
@@ -401,7 +408,17 @@ func (b *Box) checkVMM(v VM, now time.Time) {
 		// Under b.mu: a wake or a fork pauses VMs too, for a moment.
 		b.mu.Lock()
 		cur, gerr := b.store.Get(v.Name)
-		if gerr != nil || !cur.same(v) || b.hv.State(v.Name) != "running" || b.hv.Sleeping(v.Name) {
+		if gerr != nil || !cur.same(v) || b.hv.State(v.Name) != "running" {
+			b.mu.Unlock()
+			return
+		}
+		if b.hv.Sleeping(v.Name) {
+			// Saved, and its hypervisor is still there: boxed stopped
+			// before it ended, or it did not end. It never ran on.
+			if state, err := b.hv.vmmState(v.Name); err == nil && state == "Paused" {
+				b.hv.endVMM(v.Name)
+				log.Printf("%s: %s was saved and its hypervisor was still there: it sleeps now", v.Owner, v.Name)
+			}
 			b.mu.Unlock()
 			return
 		}
@@ -448,7 +465,8 @@ func (b *Box) vmState(name string) string {
 	return state
 }
 
-// busy counts a connection to the VM opening (+1) or closing (-1).
+// busy counts a connection to the VM opening (+1) or closing (-1); 0 for a
+// use that is counted elsewhere (boxed -front) or not at all (a wake).
 func (b *Box) busy(name string, delta int) {
 	b.actMu.Lock()
 	defer b.actMu.Unlock()
@@ -456,7 +474,7 @@ func (b *Box) busy(name string, delta int) {
 	a.conns += delta
 	a.last = time.Now()
 	a.job = time.Time{} // in use: no longer just up for a job
-	if delta > 0 {
+	if delta >= 0 {
 		a.sleepFails, a.sleepRetry = 0, time.Time{} // used again: sleeping gets its tries back
 	}
 }

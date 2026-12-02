@@ -107,18 +107,18 @@ func (h *Hypervisor) saveRunning(src VM, copyName string) (string, error) {
 	snap := fmt.Sprintf("%s@cp-%s-%d", h.ds(src.Name), copyName, time.Now().Unix())
 	err := h.run("zfs", "snapshot", snap)
 	if err == nil {
-		if _, err = h.chRemote(src.Name, "snapshot", "file://"+h.sleepDir(src.Name)); err != nil {
-			h.run("zfs", "destroy", snap)
+		_, err = h.chRemote(src.Name, "snapshot", "file://"+h.sleepDir(src.Name))
+	}
+	if err == nil {
+		if _, err = h.chRemote(src.Name, "resume"); err == nil {
+			return snap, nil
 		}
+		err = fmt.Errorf("%s did not resume: %v", src.Name, err)
 	}
-	if _, rerr := h.chRemote(src.Name, "resume"); rerr != nil && err == nil {
-		err = fmt.Errorf("%s did not resume: %v", src.Name, rerr)
-	}
-	if err != nil {
-		h.forgetSleep(src.Name)
-		return "", err
-	}
-	return snap, nil
+	h.run("zfs", "destroy", snap)
+	// Unpause and not a resume: a snapshot that timed out may still be
+	// written, and its directory is not emptied under the hypervisor.
+	return "", h.unpauseAfter(src.Name, err)
 }
 
 func (h *Hypervisor) forkFrom(src, v VM, snap, authorizedKeys string) error {
