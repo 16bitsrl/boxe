@@ -887,3 +887,21 @@ func (b *Box) cmdKeepAwake(o output, user string, args []string) error {
 	o.print(b.vmJSON(v), text)
 	return nil
 }
+
+// wakeKeptAwake wakes up the sleeping VMs that are kept awake: servers put
+// to sleep by hand before the host rebooted. Run as boxed starts.
+func (b *Box) wakeKeptAwake() {
+	vms, err := b.store.List("")
+	if err != nil {
+		log.Printf("wake: %v", err)
+		return
+	}
+	for _, v := range vms {
+		if !v.KeepAwake || !b.hv.Sleeping(v.Name) {
+			continue
+		}
+		if err := b.wake("", v.Name); err != nil {
+			log.Printf("%s: %s is kept awake and did not wake up: %v", v.Owner, v.Name, err)
+		}
+	}
+}

@@ -224,6 +224,7 @@ func main() {
 	go b.SleepLoop(time.Minute)
 	if *sleepDir != "" {
 		go b.WakeLoop(15 * time.Second)
+		go b.wakeKeptAwake()
 	}
 
 	var web *Web

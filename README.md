@@ -611,7 +611,8 @@ Cloudflare, and nothing listens on the internet.
 - **Rebooting the host:** put the running VMs to sleep first
   (`ssh boxe sleep <name>`) and they wake up where they were; VMs still
   running are shut down and boot afresh. After the reboot they stay asleep
-  until someone connects: wake up the servers (`ssh boxe wake <name>`).
+  until someone connects, but for the ones with `keep-awake` on: boxed
+  wakes those up whenever it starts.
 - **From one process to two** (an installation from before `boxe-front`):
   deploy once (it installs `boxe-front.service`), then on the host
   `systemctl stop boxed`, install `boxed.service` from `scripts/`,

@@ -939,3 +939,21 @@ func TestUseThroughTheFrontEndsTheBackoff(t *testing.T) {
 		t.Error("still backing off after it was used")
 	}
 }
+
+// A VM kept awake is a server: after the host rebooted with it asleep,
+// boxed wakes it up as it starts. The others sleep on.
+func TestBoxedWakesTheVMsKeptAwake(t *testing.T) {
+	c := newCLI(t, "alice")
+	c.must("alice", "new server")
+	c.must("alice", "new other")
+	c.must("alice", "keep-awake server on")
+	c.must("alice", "sleep server")
+	c.must("alice", "sleep other")
+	c.box.wakeKeptAwake()
+	if s := c.box.hv.State("server"); s != "running" {
+		t.Errorf("the VM kept awake is %s", s)
+	}
+	if s := c.box.hv.State("other"); s != "sleeping" {
+		t.Errorf("the other VM is %s", s)
+	}
+}
