@@ -4,6 +4,15 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.7.1 (2026-12-04)
+
+- **Powering off a VM that just started no longer takes 30 seconds.** A
+  guest still booting could miss the power button, and `rm`, `restart` or
+  `resize` then waited 30 seconds and cut the power. The button is now
+  pressed again every 2 seconds until the guest shuts down.
+- **`rm` no longer fails with "dataset is busy"** right after a VM's
+  power was cut: deleting its disk tries again for a few seconds.
+
 ## v0.7.0 (2026-12-04)
 
 - **`ssh boxe resize <name> --cpu N --mem SIZE`** gives a VM other CPUs or
