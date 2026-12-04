@@ -9,7 +9,7 @@ import (
 )
 
 // commands are what tab completes first at the prompt.
-var commands = []string{"new", "ls", "rm", "cp", "fork", "ttl", "restart", "sleep", "wake", "keep-awake",
+var commands = []string{"new", "ls", "rm", "cp", "fork", "ttl", "restart", "resize", "sleep", "wake", "keep-awake",
 	"share", "unshare", "access", "exec", "computer", "egress", "integrations", "images", "llm", "token", "ssh-config", "known-hosts", "whoami", "help", "exit"}
 
 // prompt is `ssh boxe` from a terminal: one command after another, with

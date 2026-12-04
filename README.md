@@ -222,10 +222,11 @@ before you trust it with anything.
 ssh boxe new [name]                        create a VM (--cpu 2 --mem 2G --ttl 2h --image <name>)
 ssh boxe ls [-a]                           your VMs, those you may use, what they use (-a: everyone's)
 ssh boxe rm <name>                         delete a VM (an admin: anyone's)
-ssh boxe cp <name> [new-name]              copy a VM, even a running one
+ssh boxe cp <name> [new-name]              copy a VM, even a running one (--cpu, --mem: another size)
 ssh boxe fork <name> [new-name]            copy a running VM with its memory
 ssh boxe ttl <name> <2h|3d|off>            delete a VM by itself after a while
 ssh boxe restart <name>                    power a VM off and on again (an admin: anyone's)
+ssh boxe resize <name> --cpu N --mem SIZE  change a VM's CPUs or RAM: it restarts, its disk stays (an admin: anyone's)
 ssh boxe sleep <name>                      put a VM to sleep now
 ssh boxe wake <name>                       wake a VM up (connecting does too)
 ssh boxe keep-awake <name> on|off          never put this VM to sleep
@@ -259,13 +260,21 @@ ssh boxe known-hosts                       line for ~/.ssh/known_hosts
 ```
 
 Add `--json` to a VM command for output a program can read: `ls` and
-`images` print a list (`images prune` what it removed), `new`, `cp`, `fork`, `ttl`, `keep-awake` and `egress` the VM, `integrations` a list,
+`images` print a list (`images prune` what it removed), `new`, `cp`, `fork`, `resize`, `ttl`, `keep-awake` and `egress` the VM, `integrations` a list,
 `share` the link, the others the VM's name and new status, and errors
 `{"error": "..."}`.
 
 `ls` shows what each VM uses: CPU over the last minute (100% is one core),
 the RAM it takes on the host (the memory the VM has touched, which grows up
-to its RAM) and the space its disk takes in the pool.
+to its RAM) and the space its disk takes in the pool. The RAM includes what
+the VM's own system keeps as disk cache: it is taken on the host all the
+same, and a running VM does not give it back. To see what programs use,
+run `free -h` in the VM; a VM that needs less RAM than it has can be
+given less with `resize`.
+
+`resize` powers the VM off and boots it again with the new CPUs and RAM:
+programs restart, the disk, name, address and links stay. A sleeping VM
+boots afresh, without its memory. A fork keeps its source's CPUs and RAM.
 
 `ssh boxe "cp base task1 --agent fix the login bug, don't touch the API"`:
 everything after `--agent` is the prompt, as typed. Quote the whole command

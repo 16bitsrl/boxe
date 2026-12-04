@@ -479,6 +479,16 @@ func (b *Box) busy(name string, delta int) {
 	}
 }
 
+// booted forgets what boxed knew of the VM's previous run: a new
+// hypervisor counts CPU time and traffic from zero, and is not paused.
+// Its open connections stay counted. It counts as used from now.
+func (b *Box) booted(name string) {
+	b.actMu.Lock()
+	defer b.actMu.Unlock()
+	a := b.activityOf(name, time.Now())
+	*a = activity{conns: a.conns, front: a.front, last: time.Now()}
+}
+
 func (b *Box) activityOf(name string, now time.Time) *activity {
 	if b.act == nil {
 		b.act = map[string]*activity{}

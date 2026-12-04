@@ -239,6 +239,12 @@ func (s *Store) SetExpires(name string, t time.Time) error {
 	return err
 }
 
+// SetSize sets the CPUs and RAM the VM boots with.
+func (s *Store) SetSize(name string, cpus int, mem string) error {
+	_, err := s.db.Exec("UPDATE vms SET cpus = ?, mem = ? WHERE name = ?", cpus, mem, name)
+	return err
+}
+
 func (s *Store) SetKeepAwake(name string, on bool) error {
 	_, err := s.db.Exec("UPDATE vms SET keep_awake = ? WHERE name = ?", on, name)
 	return err

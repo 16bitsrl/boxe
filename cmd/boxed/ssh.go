@@ -174,10 +174,13 @@ func (b *Box) help(cmd string) string {
   SSH new [name]                        create a VM (options: --cpu 2 --mem 2G --ttl 2h --image <name>)
   SSH ls [-a]                           your VMs and those you may use (-a: everyone's)
   SSH rm <name>                         delete a VM (an admin: anyone's)
-  SSH cp <name> [new-name]              copy a VM, even a running one (as after a power cut)
+  SSH cp <name> [new-name]              copy a VM, even a running one (as after a power cut;
+                                        --cpu and --mem to change its size)
   SSH fork <name> [new-name]            copy a running VM with its memory: programs keep running
   SSH ttl <name> <2h|3d|off>            delete a VM by itself after a while
   SSH restart <name>                    power a VM off and on again (an admin: anyone's)
+  SSH resize <name> --cpu N --mem SIZE  change a VM's CPUs or RAM: it restarts, its disk stays
+                                        (an admin: anyone's)
   SSH sleep <name>                      put a VM to sleep now (it wakes up when you connect)
   SSH wake <name>                       wake a VM up
   SSH keep-awake <name> on|off          never put this VM to sleep when unused
@@ -301,6 +304,8 @@ func (b *Box) run(w io.Writer, ask func(prompt string) (string, error), user, li
 		err = b.cmdCp(o, user, args[1:], true, agent)
 	case args[0] == "restart":
 		err = b.cmdRestart(o, user, args[1:])
+	case args[0] == "resize":
+		err = b.cmdResize(o, user, args[1:])
 	case args[0] == "ttl":
 		err = b.cmdTTL(o, user, args[1:])
 	case args[0] == "sleep":
@@ -509,11 +514,31 @@ func (b *Box) randomName() (string, error) {
 
 // parseVMFlags parses [name] [--cpu N] [--mem SIZE] in any order.
 func parseVMFlags(args []string) (name string, cpus int, mem string, err error) {
-	fs := flag.NewFlagSet("new", flag.ContinueOnError)
+	pos, cpus, mem, err := parseSizeFlags(args)
+	if err != nil {
+		return
+	}
+	if len(pos) > 1 {
+		err = fmt.Errorf("too many arguments: %s", strings.Join(pos, " "))
+	} else if len(pos) == 1 {
+		name = pos[0]
+	}
+	if cpus == 0 {
+		cpus = 2
+	}
+	if mem == "" {
+		mem = "2G"
+	}
+	return
+}
+
+// parseSizeFlags takes --cpu N and --mem SIZE out of args, wherever they
+// are: 0 and "" when not given.
+func parseSizeFlags(args []string) (pos []string, cpus int, mem string, err error) {
+	fs := flag.NewFlagSet("size", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.IntVar(&cpus, "cpu", 2, "")
-	fs.StringVar(&mem, "mem", "2G", "")
-	var pos []string
+	fs.IntVar(&cpus, "cpu", 0, "")
+	fs.StringVar(&mem, "mem", "", "")
 	for len(args) > 0 {
 		if err = fs.Parse(args); err != nil {
 			return
@@ -523,17 +548,14 @@ func parseVMFlags(args []string) (name string, cpus int, mem string, err error) 
 			pos, args = append(pos, args[0]), args[1:]
 		}
 	}
-	if len(pos) > 1 {
-		err = fmt.Errorf("too many arguments: %s", strings.Join(pos, " "))
-	} else if len(pos) == 1 {
-		name = pos[0]
-	}
-	if cpus < 1 || cpus > 8 {
-		err = fmt.Errorf("--cpu between 1 and 8")
-	}
-	if _, merr := memMiB(mem); merr != nil {
-		err = fmt.Errorf("--mem like 512M or 4G")
-	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "cpu" && (cpus < 1 || cpus > 8) {
+			err = fmt.Errorf("--cpu between 1 and 8")
+		}
+		if _, merr := memMiB(mem); f.Name == "mem" && merr != nil {
+			err = fmt.Errorf("--mem like 512M or 4G")
+		}
+	})
 	return
 }
 
@@ -773,12 +795,18 @@ func (b *Box) cmdCp(o output, user string, args []string, fork bool, agent strin
 	if err != nil {
 		return err
 	}
+	args, cpus, mem, err := parseSizeFlags(args)
+	if err != nil {
+		return err
+	}
+	if fork && (cpus != 0 || mem != "") {
+		return fmt.Errorf("a fork goes on with its source's CPUs and RAM: copy it with cp to choose others")
+	}
 	if len(args) < 1 || len(args) > 2 {
-		cmd := "cp"
 		if fork {
-			cmd = "fork"
+			return fmt.Errorf("usage: ssh %s fork <name> [new-name]", b.name)
 		}
-		return fmt.Errorf("usage: ssh %s %s <name> [new-name]", b.name, cmd)
+		return fmt.Errorf("usage: ssh %s cp <name> [new-name] [--cpu N] [--mem SIZE]", b.name)
 	}
 	name := ""
 	if len(args) == 2 {
@@ -793,11 +821,11 @@ func (b *Box) cmdCp(o output, user string, args []string, fork bool, agent strin
 			return err
 		}
 	}
-	return b.create(o, user, name, 0, "", args[0], "", ttl, fork, agent)
+	return b.create(o, user, name, cpus, mem, args[0], "", ttl, fork, agent)
 }
 
 // create makes a new VM from the image snapshot, or a copy of the VM named
-// src (then cpus, mem and image come from it). The source is looked up under the lock: it cannot be
+// src (then image comes from it, and cpus and mem unless given). The source is looked up under the lock: it cannot be
 // replaced by another VM with the same name meanwhile. With a ttl, the VM
 // deletes itself after that long. With agent, a prompt, the VM's agent
 // starts working on it.
@@ -811,7 +839,13 @@ func (b *Box) create(o output, user, name string, cpus int, mem string, srcName,
 			b.mu.Unlock()
 			return err
 		}
-		src, cpus, mem, image = &v, v.CPUs, v.Mem, v.Image
+		src, image = &v, v.Image
+		if cpus == 0 {
+			cpus = v.CPUs
+		}
+		if mem == "" {
+			mem = v.Mem
+		}
 	}
 	if image == "" {
 		image = b.hv.Base()
@@ -948,6 +982,84 @@ func (b *Box) cmdRestart(o output, user string, args []string) error {
 	}
 	o.print(ownedDone{v.Name, "restarted", v.Owner}, v.Name+" restarted"+whose(user, v, "is")+"\n")
 	return nil
+}
+
+// cmdResize gives a VM other CPUs or RAM. They are fixed while it runs:
+// it powers off and boots again with them, and a sleeping VM forgets its
+// memory. Its disk, name and address stay.
+func (b *Box) cmdResize(o output, user string, args []string) error {
+	pos, cpus, mem, err := parseSizeFlags(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || (cpus == 0 && mem == "") {
+		return fmt.Errorf("usage: ssh %s resize <name> [--cpu N] [--mem SIZE] (it restarts the VM)", b.name)
+	}
+	v, err := b.resize(user, b.keys.Admin(user), pos[0], cpus, mem)
+	if err != nil {
+		return err
+	}
+	if err := b.hv.WaitSSH(v, 30*time.Second); err != nil {
+		return err
+	}
+	o.print(b.vmJSON(v), fmt.Sprintf("%s restarted with %d CPU, %s RAM%s\n", v.Name, v.CPUs, v.Mem, whose(user, v, "is")))
+	return nil
+}
+
+// resize powers the VM name off and boots it with cpus and mem (0 and "":
+// as they are). What does not fit is refused before the VM is touched.
+func (b *Box) resize(user string, admin bool, name string, cpus int, mem string) (VM, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	old, err := b.manageable(user, admin, name)
+	if err != nil {
+		return old, err
+	}
+	v := old
+	if cpus != 0 {
+		v.CPUs = cpus
+	}
+	if mem != "" {
+		v.Mem = mem
+	}
+	if v.CPUs == old.CPUs && v.Mem == old.Mem {
+		return old, fmt.Errorf("%s already has %d CPU, %s RAM", v.Name, v.CPUs, v.Mem)
+	}
+	// Less RAM, or only other CPUs, takes no room an awake VM does not
+	// have already: allowed even over limits lowered since.
+	mib, _ := memMiB(v.Mem)
+	oldMiB, _ := memMiB(old.Mem)
+	if mib > oldMiB && b.limits.VMMem > 0 && mib > b.limits.VMMem {
+		return old, fmt.Errorf("at most %dG of RAM per VM", b.limits.VMMem/1024)
+	}
+	if mib > oldMiB || b.hv.Sleeping(old.Name) {
+		if err := b.makeRoom(v); err != nil {
+			return old, err
+		}
+	}
+	if err := b.hv.Stop(old); err != nil {
+		log.Printf("%s: resize %s: %v", user, v.Name, err)
+		return old, hostErrorf("could not power off %s", v.Name)
+	}
+	if err := b.store.SetSize(v.Name, v.CPUs, v.Mem); err != nil {
+		log.Printf("%s: resize %s: %v", user, v.Name, err)
+		if b.hv.Start(old) == nil {
+			return old, hostErrorf("could not resize %s: it is back as it was", v.Name)
+		}
+		return old, hostErrorf("could not resize %s: ssh %s restart %s", v.Name, b.name, v.Name)
+	}
+	if err := b.hv.Start(v); err != nil {
+		// Back as it was, if it can.
+		log.Printf("%s: resize %s to %d CPU, %s: %v", user, v.Name, v.CPUs, v.Mem, err)
+		b.hv.Stop(v)
+		if b.store.SetSize(old.Name, old.CPUs, old.Mem) == nil && b.hv.Start(old) == nil {
+			return old, hostErrorf("could not start %s with %d CPU, %s RAM: it is back as it was", v.Name, v.CPUs, v.Mem)
+		}
+		return old, hostErrorf("could not start %s: ssh %s restart %s", v.Name, b.name, v.Name)
+	}
+	b.booted(v.Name)
+	log.Printf("%s: resized %s from %d CPU, %s to %d CPU, %s%s", user, v.Name, old.CPUs, old.Mem, v.CPUs, v.Mem, whose(user, v, "is"))
+	return v, nil
 }
 
 // whose tells an admin that the VM they changed is (or was) someone else's.
