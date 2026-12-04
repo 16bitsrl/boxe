@@ -52,6 +52,7 @@ type fakeHost struct {
 	poolFree   int64                            // bytes free in the pool; 0: plenty
 	imagesFree int64                            // bytes free for the images, if less than in the pool; 0: as the pool
 	poolPct    int                              // how full the pool is, in percent
+	busy       map[string]int                   // command prefix -> times it fails as zfs does on a dataset in use
 }
 
 // dial connects to a VM: every sshd answers at once, and boxe-agent behind
@@ -127,6 +128,12 @@ func (f *fakeHost) do(_ time.Duration, name string, args ...string) ([]byte, err
 	defer f.mu.Unlock()
 	cmd := strings.Join(append([]string{name}, args...), " ")
 	f.cmds = append(f.cmds, cmd)
+	for p, n := range f.busy {
+		if n > 0 && strings.HasPrefix(cmd, p) {
+			f.busy[p]--
+			return []byte("cannot destroy '" + args[len(args)-1] + "': dataset is busy"), errors.New("exit status 1")
+		}
+	}
 	for p := range f.fail {
 		if strings.HasPrefix(cmd, p) {
 			return []byte("failed"), errors.New("exit status 1")
@@ -581,8 +588,9 @@ func TestHealth(t *testing.T) {
 }
 
 // fakeVM is a hypervisor process and its API socket: the power button ends
-// the process, as a guest that shuts down when asked.
-func fakeVM(t *testing.T, obeys bool) (sock string, pid int, pressed *atomic.Bool) {
+// the process, as a guest that shuts down when asked. A guest still booting
+// misses the first presses: it obeys the press number obeyAt (0: never).
+func fakeVM(t *testing.T, obeyAt int32) (sock string, pid int, pressed *atomic.Int32) {
 	t.Helper()
 	cmd := exec.Command("sleep", "60")
 	if err := cmd.Start(); err != nil {
@@ -595,11 +603,10 @@ func fakeVM(t *testing.T, obeys bool) (sock string, pid int, pressed *atomic.Boo
 	if err != nil {
 		t.Fatal(err)
 	}
-	pressed = &atomic.Bool{}
+	pressed = &atomic.Int32{}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "PUT" && r.URL.Path == "/api/v1/vm.power-button" {
-			pressed.Store(true)
-			if obeys {
+			if pressed.Add(1) == obeyAt {
 				go func() { time.Sleep(100 * time.Millisecond); cmd.Process.Kill() }()
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -613,13 +620,13 @@ func fakeVM(t *testing.T, obeys bool) (sock string, pid int, pressed *atomic.Boo
 }
 
 func TestPowerOffWaitsForTheGuest(t *testing.T) {
-	sock, pid, pressed := fakeVM(t, true)
+	sock, pid, pressed := fakeVM(t, 1)
 	start := time.Now()
 	if err := powerOff(sock, pid, 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if !pressed.Load() {
-		t.Error("power button not pressed")
+	if pressed.Load() != 1 {
+		t.Errorf("power button pressed %d times", pressed.Load())
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("took %v for a guest that shuts down at once", d)
@@ -627,13 +634,45 @@ func TestPowerOffWaitsForTheGuest(t *testing.T) {
 }
 
 func TestPowerOffGivesUp(t *testing.T) {
-	sock, pid, _ := fakeVM(t, false)
+	sock, pid, _ := fakeVM(t, 0)
 	start := time.Now()
 	if err := powerOff(sock, pid, 500*time.Millisecond); err == nil {
 		t.Error("no error although the guest ignored the button")
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("waited %v, want about the timeout", d)
+	}
+}
+
+// A guest still booting misses the power button (its systemd-logind is not
+// up yet, though sshd answers): it is pressed again until the guest goes.
+func TestPowerOffPressesAgain(t *testing.T) {
+	sock, pid, pressed := fakeVM(t, 2)
+	start := time.Now()
+	if err := powerOff(sock, pid, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if pressed.Load() != 2 {
+		t.Errorf("power button pressed %d times", pressed.Load())
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+// Right after its hypervisor was killed, a VM's disk may still be held
+// open for a moment: deleting it waits for that instead of failing.
+func TestDestroyWaitsForABusyDisk(t *testing.T) {
+	h, f := newFakeHypervisor(t)
+	v := runningVM(t, h, "test")
+	f.mu.Lock()
+	f.busy = map[string]int{"zfs destroy -r " + h.ds("test"): 2}
+	f.mu.Unlock()
+	if err := h.Destroy(v); err != nil {
+		t.Fatal(err)
+	}
+	if h.diskExists("test") {
+		t.Error("the disk is still there")
 	}
 }
 

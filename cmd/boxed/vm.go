@@ -822,7 +822,7 @@ func (h *Hypervisor) Destroy(v VM) error {
 				h.run("zfs", "destroy", origin) // fails, harmlessly, if another copy was made from it
 			}
 		}()
-		if err := h.run("zfs", "destroy", "-r", h.ds(v.Name)); err != nil {
+		if err := h.destroyDisk(v.Name); err != nil {
 			out, err := h.exec(time.Minute, "zfs", "list", "-H", "-t", "snapshot", "-o", "clones", "-r", h.ds(v.Name))
 			if err != nil {
 				return err
@@ -858,6 +858,22 @@ func (h *Hypervisor) Destroy(v VM) error {
 	return nil
 }
 
+// destroyDisk deletes the VM's dataset. Right after its hypervisor was
+// killed the zvol may still be open for a moment ("dataset is busy"): it
+// tries again for a few seconds.
+func (h *Hypervisor) destroyDisk(name string) error {
+	for i := 0; ; i++ {
+		out, err := h.exec(2*time.Minute, "zfs", "destroy", "-r", h.ds(name))
+		if err == nil || i == 20 || !strings.Contains(string(out), "dataset is busy") {
+			return err
+		}
+		time.Sleep(destroyRetry)
+	}
+}
+
+// destroyRetry is how long destroyDisk waits between attempts.
+const destroyRetry = 500 * time.Millisecond
+
 func (h *Hypervisor) diskExists(name string) bool {
 	out, err := h.exec(30*time.Second, "zfs", "list", "-H", "-o", "name", h.ds(name))
 	return err == nil || !strings.Contains(string(out), "does not exist")
@@ -881,6 +897,9 @@ func memMiB(s string) (int, error) {
 // powerOffWait is how long a guest gets to shut down cleanly.
 const powerOffWait = 30 * time.Second
 
+// pressAgain is how often powerOff presses the power button again.
+const pressAgain = 2 * time.Second
+
 // powerOff presses the power button of the VM behind sock and waits until
 // its hypervisor, pid, exits. Run by systemd as the unit's ExecStop.
 func powerOff(sock string, pid int, wait time.Duration) error {
@@ -888,18 +907,32 @@ func powerOff(sock string, pid int, wait time.Duration) error {
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 		}}}
-	req, _ := http.NewRequest("PUT", "http://vm/api/v1/vm.power-button", nil)
-	res, err := c.Do(req)
-	if err != nil {
+	press := func() error {
+		req, _ := http.NewRequest("PUT", "http://vm/api/v1/vm.power-button", nil)
+		res, err := c.Do(req)
+		if err != nil {
+			return err
+		}
+		res.Body.Close()
+		if res.StatusCode/100 != 2 {
+			return fmt.Errorf("power button: %s", res.Status)
+		}
+		return nil
+	}
+	if err := press(); err != nil {
 		return err
 	}
-	res.Body.Close()
-	if res.StatusCode/100 != 2 {
-		return fmt.Errorf("power button: %s", res.Status)
-	}
+	// A guest still booting misses the button: its systemd-logind, which
+	// acts on it, may start after sshd already answers. Pressed again until
+	// the guest goes; one that is shutting down ignores it.
+	next := time.Now().Add(pressAgain)
 	for end := time.Now().Add(wait); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		if syscall.Kill(pid, 0) != nil {
 			return nil
+		}
+		if time.Now().After(next) {
+			press() // the hypervisor may be exiting: no matter
+			next = time.Now().Add(pressAgain)
 		}
 	}
 	return fmt.Errorf("the guest did not shut down within %v", wait)
