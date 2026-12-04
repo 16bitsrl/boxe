@@ -4,6 +4,17 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.7.0 (2026-12-04)
+
+- **`ssh boxe resize <name> --cpu N --mem SIZE`** gives a VM other CPUs or
+  RAM without copying it: it powers off and boots again with them, keeping
+  its disk, name, address, links and settings. It is refused before the VM
+  is touched if it would not fit the limits; less RAM or other CPUs are
+  always allowed. A sleeping VM boots afresh. An admin can resize anyone's.
+- **`cp` takes `--cpu` and `--mem`** for a copy of another size; `fork`
+  keeps its source's, and says so if asked for others.
+- The README explains that the RAM `ls` shows includes the VM's disk cache.
+
 ## v0.6.1 (2026-12-02)
 
 - **Image updates download again.** Since v0.5.0 `boxed` cleaned up Docker's
