@@ -122,24 +122,27 @@ func TestCopyWithOtherSize(t *testing.T) {
 	}
 }
 
-// A resized VM is a fresh boot: what boxed knew of the old one (it was
-// paused, its CPU time and traffic) no longer holds.
+// A resized or restarted VM is a fresh boot: what boxed knew of the old
+// one (it was paused, its CPU time and traffic) no longer holds.
 func TestResizeForgetsTheOldRun(t *testing.T) {
-	c := newCLI(t, "alice")
-	c.must("alice", "new test --mem 2G")
-	c.box.actMu.Lock()
-	a := c.box.activityOf("test", time.Now())
-	a.health, a.cpu, a.traffic, a.job = "paused", 1<<40, 1<<40, time.Now()
-	c.box.actMu.Unlock()
-	var v vmJSON
-	c.json("alice", "resize test --mem 1G --json", &v)
-	if v.State != "running" {
-		t.Errorf("state after resize: %s", v.State)
-	}
-	c.box.actMu.Lock()
-	defer c.box.actMu.Unlock()
-	if a := c.box.act["test"]; a.cpu != 0 || a.traffic != 0 || !a.job.IsZero() {
-		t.Errorf("old counters kept: %+v", a)
+	for _, cmd := range []string{"resize test --mem 1G", "restart test"} {
+		c := newCLI(t, "alice")
+		c.must("alice", "new test --mem 2G")
+		c.box.actMu.Lock()
+		a := c.box.activityOf("test", time.Now())
+		a.health, a.cpu, a.traffic, a.job = "paused", 1<<40, 1<<40, time.Now()
+		c.box.actMu.Unlock()
+		c.must("alice", cmd)
+		var list []vmJSON
+		c.json("alice", "ls --json", &list)
+		if len(list) != 1 || list[0].State != "running" {
+			t.Errorf("%s: state after: %+v", cmd, list)
+		}
+		c.box.actMu.Lock()
+		if a := c.box.act["test"]; a.cpu != 0 || a.traffic != 0 || !a.job.IsZero() {
+			t.Errorf("%s: old counters kept: %+v", cmd, a)
+		}
+		c.box.actMu.Unlock()
 	}
 }
 

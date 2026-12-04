@@ -1102,6 +1102,7 @@ func (b *Box) restart(user string, admin bool, name string) (VM, error) {
 		log.Printf("%s: restart %s: %v", user, v.Name, err)
 		return v, hostErrorf("could not restart %s", v.Name)
 	}
+	b.booted(v.Name)
 	log.Printf("%s: restarted %s%s", user, v.Name, whose(user, v, "is"))
 	return v, nil
 }
