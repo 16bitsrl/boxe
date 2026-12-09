@@ -4,6 +4,24 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.8.1 (2026-12-09)
+
+- **Only WebSocket upgrades reach a VM.** Another upgrade (such as `h2c`)
+  let the requests that followed on the same connection reach the VM
+  unchecked, with an `X-Box-Email` of the client's choice; it is now
+  refused with 400.
+- **A request no longer reaches a VM that replaced the one it was for**,
+  even when the same owner deleted it and made another with the same name
+  in the same second. Every VM now has its own identifier, also used to
+  wake it up.
+- Answers from VMs have `Vary: Cookie`: after logging in on a public VM the
+  browser no longer shows the page it had as a visitor.
+- `private` says that share links keep working until `unshare`.
+- boxed stops at startup if it cannot update its database, instead of
+  failing at every command.
+- The panel updates the "public" mark by itself, and shows the `share`
+  and `public` commands only to who may use them.
+
 ## v0.8.0 (2026-12-09)
 
 - **`ssh boxe public <name> [port]`** opens one port of a VM (8000 by
