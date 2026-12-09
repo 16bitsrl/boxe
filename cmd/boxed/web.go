@@ -22,7 +22,8 @@ import (
 
 // Web serves https://<vm>.<domain>, port 8000 of the VM, and
 // https://<vm>--<port>.<domain> for ports 3000-9999, to members of the team
-// logged in on the IdP, and to whoever opens a share link for that host;
+// logged in on the IdP, to whoever opens a share link for that host, and
+// to anyone on the one port its owner made public (ssh boxe public);
 // https://<vm>--agent.<domain> (Shelley), https://<vm>--desktop.<domain>
 // (voxl) and https://<vm>--term.<domain> (term.go) only to the VM's owner
 // and the members with access. TLS ends at the proxy in front of boxed.
@@ -196,9 +197,14 @@ func (w *Web) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		w.openShare(rw, r, host, name, port, token)
 		return
 	}
-	// A member is themself; a visitor with a share link is nobody.
-	// A visitor reaches only the VM their link is for, not one that took
-	// its name since.
+	if r.URL.Path == "/__boxe/login" {
+		// A member on a public VM is nobody until they log in here.
+		http.Redirect(rw, r, w.loginURL("https://"+host+"/"), http.StatusFound)
+		return
+	}
+	// A member is themself; a visitor with a share link, or on the public
+	// port of a VM, is nobody. A visitor reaches only the VM their link is
+	// for, not one that took its name since.
 	email := ""
 	var v VM
 	var err error
@@ -206,8 +212,10 @@ func (w *Web) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		email = s.E
 		v, err = w.store.Get(name)
 	} else if v, ok = w.shared(r, host, name, port); !ok {
-		http.Redirect(rw, r, "https://"+w.cfg.Domain+"/__boxe/login?"+url.Values{"r": {"https://" + host + r.URL.RequestURI()}}.Encode(), http.StatusFound)
-		return
+		if v, err = w.store.Get(name); err != nil || v.PublicPort != port {
+			http.Redirect(rw, r, w.loginURL("https://"+host+r.URL.RequestURI()), http.StatusFound)
+			return
+		}
 	}
 	if err != nil {
 		http.Error(rw, "There is no VM named "+name+".", http.StatusNotFound)
@@ -251,6 +259,11 @@ func (w *Web) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.proxy(v, port, email).ServeHTTP(rw, r)
+}
+
+// loginURL logs in on the IdP, then goes back to ret.
+func (w *Web) loginURL(ret string) string {
+	return "https://" + w.cfg.Domain + "/__boxe/login?" + url.Values{"r": {ret}}.Encode()
 }
 
 // mayUse says whether the member logged in as email may use v as a shell:
@@ -529,7 +542,7 @@ func isBoxCookie(name string) bool {
 }
 
 // proxy forwards to the VM with the user's identity in X-Box-Email; none
-// for a visitor with a share link (email empty).
+// for a visitor with a share link or on a public port (email empty).
 func (w *Web) proxy(v VM, port int, email string) http.Handler {
 	target := &url.URL{Scheme: "http", Host: w.vmAddr(v, port)}
 	// No connection reuse, which could outlive v.
@@ -583,16 +596,17 @@ func (w *Web) dialVM(ctx context.Context, v VM, network, addr string) (net.Conn,
 }
 
 // rewrite is the request to the VM: the user's email in X-Box-Email, no
-// X-Box-* header from the client, none of boxe's cookies.
+// X-Box-* (or X_Box_*) header from the client, none of boxe's cookies.
 func (w *Web) rewrite(pr *httputil.ProxyRequest, target *url.URL, email string) {
 	pr.Out.Header["X-Forwarded-For"] = pr.In.Header["X-Forwarded-For"]
 	pr.SetURL(target)
 	pr.SetXForwarded()
 	pr.Out.Host = pr.In.Host
 	pr.Out.Header.Set("X-Forwarded-Proto", "https")
+	// X_Box_Email too: some servers (PHP, older Rack) read _ as -.
 	for k := range pr.Out.Header {
-		if strings.HasPrefix(k, "X-Box-") {
-			pr.Out.Header.Del(k)
+		if strings.HasPrefix(strings.ToLower(strings.ReplaceAll(k, "_", "-")), "x-box-") {
+			delete(pr.Out.Header, k)
 		}
 	}
 	if email != "" {

@@ -186,6 +186,8 @@ func (b *Box) help(cmd string) string {
   SSH keep-awake <name> on|off          never put this VM to sleep when unused
   SSH share <name> [port]               a link that shows the VM (port 8000) to anyone who has it
   SSH unshare <name>                    make the VM's links stop working
+  SSH public <name> [port]              open the VM's address (port 8000) to anyone, without logging in
+  SSH private <name>                    make the VM's address need a login again
   SSH access <name> [add|rm <member>]   let other members use a VM (or the whole team: team)
   SSH exec <name> <command>             run a command in a VM, as ssh <name>.SUFFIX <command> does
   SSH computer <name> <action>          drive the VM's desktop: screenshot, left_click, type, key...
@@ -318,6 +320,10 @@ func (b *Box) run(w io.Writer, ask func(prompt string) (string, error), user, li
 		err = b.cmdShare(o, user, args[1:])
 	case args[0] == "unshare":
 		err = b.cmdUnshare(o, user, args[1:])
+	case args[0] == "public":
+		err = b.cmdPublic(o, user, args[1:])
+	case args[0] == "private":
+		err = b.cmdPrivate(o, user, args[1:])
 	case args[0] == "access":
 		err = b.cmdAccess(o, user, args[1:])
 	case args[0] == "egress":
@@ -456,6 +462,7 @@ type vmJSON struct {
 	Egress       string  `json:"egress"`             // all, or integrations: it reaches nothing else
 	WakesAt      string  `json:"wakes_at,omitempty"` // asleep: when it wakes up for a job scheduled in it
 	Agent        string  `json:"agent,omitempty"`    // the conversation --agent started
+	Public       string  `json:"public,omitempty"`   // the address anyone reaches without logging in
 	// What it uses, in ls: CPU over the last minute (100: one core), the
 	// RAM it takes on the host and the space its disk takes, in bytes.
 	CPUPercent float64 `json:"cpu_percent,omitempty"`
@@ -472,6 +479,9 @@ func (b *Box) vmJSON(v VM) vmJSON {
 	j.Expires = timeCol(v.Expires)
 	j.KeepAwake = v.KeepAwake
 	j.Egress = v.Egress
+	if v.PublicPort != 0 && b.hv.WebDomain != "" {
+		j.Public = b.webURL(v, v.PublicPort)
+	}
 	if j.State == "sleeping" && !v.NextJob.IsZero() {
 		j.WakesAt = timeCol(v.NextJob.Add(-wakeLead))
 	}
@@ -700,6 +710,29 @@ type shareJSON struct {
 	URL  string `json:"url"`
 }
 
+// webPort is the port of `share <name> [port]` and `public <name> [port]`:
+// 8000, or one of 3000-9999.
+func webPort(args []string) (int, error) {
+	if len(args) < 2 {
+		return vmWebPort, nil
+	}
+	p, err := strconv.Atoi(args[1])
+	if err != nil || p < minVMPort || p > 9999 {
+		return 0, fmt.Errorf("invalid port %q: 3000 to 9999", args[1])
+	}
+	return p, nil
+}
+
+// webURL is the address of port of v: https://<vm>.<domain> for 8000,
+// https://<vm>--<port>.<domain> for the others.
+func (b *Box) webURL(v VM, port int) string {
+	host := v.Name
+	if port != vmWebPort {
+		host += fmt.Sprintf("--%d", port)
+	}
+	return "https://" + host + "." + b.hv.WebDomain
+}
+
 func (b *Box) cmdShare(o output, user string, args []string) error {
 	if len(args) < 1 || len(args) > 2 {
 		return fmt.Errorf("usage: ssh %s share <name> [port]", b.name)
@@ -707,13 +740,9 @@ func (b *Box) cmdShare(o output, user string, args []string) error {
 	if b.hv.WebDomain == "" {
 		return fmt.Errorf("this installation has no web front end")
 	}
-	port := vmWebPort
-	if len(args) == 2 {
-		p, err := strconv.Atoi(args[1])
-		if err != nil || p < minVMPort || p > 9999 {
-			return fmt.Errorf("invalid port %q: 3000 to 9999", args[1])
-		}
-		port = p
+	port, err := webPort(args)
+	if err != nil {
+		return err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -725,11 +754,7 @@ func (b *Box) cmdShare(o output, user string, args []string) error {
 	if err != nil {
 		return err
 	}
-	host := v.Name
-	if port != vmWebPort {
-		host += fmt.Sprintf("--%d", port)
-	}
-	j := shareJSON{v.Name, port, "https://" + host + "." + b.hv.WebDomain + "/__boxe/share/" + token}
+	j := shareJSON{v.Name, port, b.webURL(v, port) + "/__boxe/share/" + token}
 	log.Printf("%s: shared port %d of %s", user, port, v.Name)
 	o.print(j, fmt.Sprintf("Anyone with this link sees port %d of %s, without logging in (ssh %s unshare %s to stop it):\n\n  %s\n",
 		port, v.Name, b.name, v.Name, j.URL))
@@ -752,6 +777,58 @@ func (b *Box) cmdUnshare(o output, user string, args []string) error {
 	}
 	log.Printf("%s: unshared %s (%d links)", user, v.Name, n)
 	o.print(done{v.Name, "unshared"}, fmt.Sprintf("%d links of %s no longer work\n", n, v.Name))
+	return nil
+}
+
+// cmdPublic opens one port of the VM to anyone at its usual address,
+// without logging in, until `private`. Like share, only for its owner (or
+// an admin): who may only use the VM cannot publish it.
+func (b *Box) cmdPublic(o output, user string, args []string) error {
+	if len(args) < 1 || len(args) > 2 {
+		return fmt.Errorf("usage: ssh %s public <name> [port]", b.name)
+	}
+	if b.hv.WebDomain == "" {
+		return fmt.Errorf("this installation has no web front end")
+	}
+	port, err := webPort(args)
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v, err := b.manageable(user, b.keys.Admin(user), args[0])
+	if err != nil {
+		return err
+	}
+	if err := b.store.SetPublic(v.Name, port); err != nil {
+		return err
+	}
+	j := shareJSON{v.Name, port, b.webURL(v, port)}
+	log.Printf("%s: made port %d of %s public%s", user, port, v.Name, whose(user, v, "is"))
+	text := fmt.Sprintf("Anyone sees port %d of %s at this address, without logging in (ssh %s private %s to stop it)%s:\n\n  %s\n",
+		port, v.Name, b.name, v.Name, whose(user, v, "is"), j.URL)
+	if v.PublicPort != 0 && v.PublicPort != port {
+		text += fmt.Sprintf("\nPort %d is no longer public: only one port of a VM is.\n", v.PublicPort)
+	}
+	o.print(j, text)
+	return nil
+}
+
+func (b *Box) cmdPrivate(o output, user string, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: ssh %s private <name>", b.name)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v, err := b.manageable(user, b.keys.Admin(user), args[0])
+	if err != nil {
+		return err
+	}
+	if err := b.store.SetPublic(v.Name, 0); err != nil {
+		return err
+	}
+	log.Printf("%s: made %s private%s", user, v.Name, whose(user, v, "is"))
+	o.print(done{v.Name, "private"}, fmt.Sprintf("%s needs a login again%s\n", v.Name, whose(user, v, "is")))
 	return nil
 }
 
@@ -1241,7 +1318,7 @@ func (b *Box) cmdLs(o output, user string, args []string) error {
 		return nil
 	}
 	w := tabwriter.NewWriter(o.w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tIP\tCPU\tRAM\tSTATE\tCPU%\tRAM USED\tDISK USED\tOWNER\tCREATED\tEXPIRES\tIMAGE\tEGRESS")
+	fmt.Fprintln(w, "NAME\tIP\tCPU\tRAM\tSTATE\tCPU%\tRAM USED\tDISK USED\tOWNER\tCREATED\tEXPIRES\tIMAGE\tEGRESS\tPUBLIC")
 	for i, j := range list {
 		image := j.Image
 		if image == "" {
@@ -1255,9 +1332,13 @@ func (b *Box) cmdLs(o output, user string, args []string) error {
 		if j.CPUPercent > 0 {
 			cpu = fmt.Sprintf("%.0f%%", j.CPUPercent)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", j.Name, j.IP, j.CPUs, j.Mem, state,
+		public := "-"
+		if p := vms[i].PublicPort; p != 0 {
+			public = strconv.Itoa(p)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", j.Name, j.IP, j.CPUs, j.Mem, state,
 			cpu, size(j.MemUsed), size(j.DiskUsed), j.Owner,
-			vms[i].Created.Local().Format("2006-01-02 15:04"), expiresIn(vms[i].Expires, now), image, j.Egress)
+			vms[i].Created.Local().Format("2006-01-02 15:04"), expiresIn(vms[i].Expires, now), image, j.Egress, public)
 	}
 	return w.Flush()
 }

@@ -247,6 +247,7 @@ func (w *Web) upgrade(rw http.ResponseWriter, r *http.Request, v VM, port int, e
 	defer res.Body.Close()
 	dropBoxCookies(res.Header)
 	if res.StatusCode != http.StatusSwitchingProtocols {
+		privateCache(res.Header)
 		for _, h := range hopHeaders {
 			res.Header.Del(h)
 		}

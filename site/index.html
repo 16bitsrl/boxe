@@ -72,7 +72,7 @@
 
     <article class="tile t-share c-step">
       <code class="frag" data-ui aria-hidden="true">share 3000</code>
-      <div class="cap"><h3>Share one port</h3><p>A link for anyone, no login. <code>unshare</code> ends it.</p></div>
+      <div class="cap"><h3>Share one port</h3><p>A link for anyone, no login. <code>unshare</code> ends it, or <code>public</code> opens the address to all.</p></div>
     </article>
 
     <article class="tile t-linux c-ink">
@@ -266,6 +266,8 @@ ssh boxe known-hosts &gt;&gt; ~/.ssh/known_hosts</code></pre>
         <tr class="gap"><th scope="row"><code>computer &lt;name&gt; &lt;action&gt;</code></th><td>Drive the VM's desktop: <code>screenshot</code>, <code>left_click X Y</code>, <code>type</code>, <code>key</code></td></tr>
         <tr class="gap"><th scope="row"><code>share &lt;name&gt; [port]</code></th><td>A link to the VM for anyone (port 8000)</td></tr>
         <tr><th scope="row"><code>unshare &lt;name&gt;</code></th><td>Make the VM's links stop working</td></tr>
+        <tr><th scope="row"><code>public &lt;name&gt; [port]</code></th><td>Open the VM's address to anyone, no login (port 8000)</td></tr>
+        <tr><th scope="row"><code>private &lt;name&gt;</code></th><td>Make the VM's address need a login again</td></tr>
       </tbody>
     </table>
   </div>

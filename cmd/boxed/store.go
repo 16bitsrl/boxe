@@ -25,6 +25,9 @@ type VM struct {
 	Egress    string    // egressAll, or egressIntegrations: it reaches nothing but the gateway
 	NextJob   time.Time // asleep: when its next scheduled job runs (schedule.go); zero: none
 	Schedule  string    // what boxe-agent said was scheduled in it when it went to sleep
+	// PublicPort is the port anyone reaches at its address without logging
+	// in (ssh boxe public); 0: none.
+	PublicPort int
 }
 
 func (v VM) IP() string  { return vmAddr(v.Index).String() }
@@ -161,6 +164,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	db.Exec("ALTER TABLE vms ADD COLUMN egress TEXT NOT NULL DEFAULT 'all'")
 	db.Exec("ALTER TABLE vms ADD COLUMN next_job TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE vms ADD COLUMN schedule TEXT NOT NULL DEFAULT ''")
+	db.Exec("ALTER TABLE vms ADD COLUMN public_port INTEGER NOT NULL DEFAULT 0")
 	if _, err := db.Exec("ALTER TABLE user_keys ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''"); err == nil {
 		db.Exec("UPDATE user_keys SET updated_at = ?", time.Now().UTC().Format(time.RFC3339))
 	}
@@ -170,7 +174,7 @@ CREATE TABLE IF NOT EXISTS settings (
 func scanVM(row interface{ Scan(...any) error }) (VM, error) {
 	var v VM
 	var created, expires, next string
-	err := row.Scan(&v.Name, &v.Owner, &v.Index, &v.CPUs, &v.Mem, &created, &v.Image, &expires, &v.KeepAwake, &v.Egress, &next, &v.Schedule)
+	err := row.Scan(&v.Name, &v.Owner, &v.Index, &v.CPUs, &v.Mem, &created, &v.Image, &expires, &v.KeepAwake, &v.Egress, &next, &v.Schedule, &v.PublicPort)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, errNotFound
 	}
@@ -180,7 +184,7 @@ func scanVM(row interface{ Scan(...any) error }) (VM, error) {
 	return v, err
 }
 
-const vmCols = "name, owner, idx, cpus, mem, created_at, image, expires_at, keep_awake, egress, next_job, schedule"
+const vmCols = "name, owner, idx, cpus, mem, created_at, image, expires_at, keep_awake, egress, next_job, schedule, public_port"
 
 func (s *Store) Get(name string) (VM, error) {
 	return scanVM(s.db.QueryRow("SELECT "+vmCols+" FROM vms WHERE name = ?", name))
@@ -227,9 +231,9 @@ func (s *Store) Insert(v *VM) error {
 	if v.Egress == "" {
 		v.Egress = egressAll
 	}
-	_, err = s.db.Exec("INSERT INTO vms ("+vmCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err = s.db.Exec("INSERT INTO vms ("+vmCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		v.Name, v.Owner, v.Index, v.CPUs, v.Mem, v.Created.Format(time.RFC3339), v.Image, timeCol(v.Expires), v.KeepAwake, v.Egress,
-		timeCol(v.NextJob), v.Schedule)
+		timeCol(v.NextJob), v.Schedule, v.PublicPort)
 	return err
 }
 
@@ -247,6 +251,12 @@ func (s *Store) SetSize(name string, cpus int, mem string) error {
 
 func (s *Store) SetKeepAwake(name string, on bool) error {
 	_, err := s.db.Exec("UPDATE vms SET keep_awake = ? WHERE name = ?", on, name)
+	return err
+}
+
+// SetPublic opens port of the VM to anyone; 0 closes it.
+func (s *Store) SetPublic(name string, port int) error {
+	_, err := s.db.Exec("UPDATE vms SET public_port = ? WHERE name = ?", port, name)
 	return err
 }
 
