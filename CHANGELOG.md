@@ -4,6 +4,22 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.8.0 (2026-12-09)
+
+- **`ssh boxe public <name> [port]`** opens one port of a VM (8000 by
+  default) to anyone at its usual address, `https://<name>.<domain>`,
+  without logging in and without a share link, until
+  `ssh boxe private <name>`. Only one port of a VM is public at a time; the
+  other ports, the terminal, the agent and the desktop still need a login.
+  Visitors come without `X-Box-Email`; a member who wants to be known there
+  opens `/__boxe/login` on that address. The owner or an admin can do it.
+- `ls` has a PUBLIC column, `ls --json` a `public` address, and the panel
+  marks public VMs.
+- **Fixed:** a header like `X_Box_Email` sent by a visitor reached the VM,
+  and some servers (PHP, older Rack) read it as `X-Box-Email`. boxed now
+  drops it too. A page answered to a request that asked for a WebSocket
+  could carry `Cache-Control: public`; it is now private like every other.
+
 ## v0.7.2 (2026-12-04)
 
 - **A VM restarted with `restart` no longer shows as `paused`** or keeps the
