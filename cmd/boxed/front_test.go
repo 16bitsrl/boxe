@@ -139,7 +139,7 @@ func (s *split) vmWeb(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.Close()
 	// A VM trying to make the front count its connection as another VM's.
-	brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: echo\r\nConnection: Upgrade\r\nX-Box-Front-Vm: other\r\n\r\nwelcome\n")
+	brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Box-Front-Vm: other\r\n\r\nwelcome\n")
 	brw.Flush()
 	io.Copy(c, brw)
 }
@@ -324,7 +324,7 @@ func TestSplitWebSocketSurvivesBackendRestart(t *testing.T) {
 	defer c.Close()
 	req, _ := http.NewRequest("GET", "http://"+host+"/websockify", nil)
 	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", "echo")
+	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Origin", "https://"+host)
 	req.Header.Set("X-Box-Email", "boss@example.com")
 	req.Header.Set("X-Box-Front-Addr", "6.6.6.6:1")
@@ -370,7 +370,7 @@ func TestSplitWebSocketChecks(t *testing.T) {
 		req, _ := http.NewRequest("GET", "http://"+s.webAddr+"/websockify", nil)
 		req.Host = host
 		req.Header.Set("Connection", "Upgrade")
-		req.Header.Set("Upgrade", "echo")
+		req.Header.Set("Upgrade", "websocket")
 		req.Header.Set("Origin", origin)
 		for _, ck := range cookies {
 			req.AddCookie(ck)
@@ -387,7 +387,7 @@ func TestSplitWebSocketChecks(t *testing.T) {
 	req, _ := http.NewRequest("GET", "http://"+s.webAddr+"/websockify", nil)
 	req.Host = host
 	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", "echo")
+	req.Header.Set("Upgrade", "websocket")
 	res, err := http.DefaultTransport.RoundTrip(req)
 	if err != nil {
 		t.Fatal(err)

@@ -171,7 +171,8 @@ before you trust it with anything.
   `ssh boxe private <vm>`. Only one port of a VM is public at a time; the
   others, the terminal, the agent and the desktop still need a login. `ls`
   and the panel show it. A member who wants to be known there opens
-  `/__boxe/login` on that address.
+  `/__boxe/login` on that address. `private` closes only the public
+  address: share links keep working until `unshare`.
 - **Access**: `ssh boxe access <vm> add <member>` lets another member use a
   VM as its owner does: SSH, `exec`, waking it up, the agent, the desktop
   and `computer`; `add team` lets in every member, `rm` takes access away, `access <vm>`
@@ -240,7 +241,7 @@ ssh boxe keep-awake <name> on|off          never put this VM to sleep
 ssh boxe share <name> [port]               a link to the VM for anyone (port 8000)
 ssh boxe unshare <name>                    make the VM's links stop working
 ssh boxe public <name> [port]              open the VM's address to anyone, no login (port 8000; an admin: anyone's)
-ssh boxe private <name>                    make the VM's address need a login again
+ssh boxe private <name>                    make the VM's address need a login again (share links stay)
 ssh boxe access <name> [add|rm <member>]   let other members use a VM (or every member: team)
 ssh boxe exec <name> <command>             run a command in a VM and print what it printed
 ssh boxe computer <name> <action> [args]   drive the VM's desktop: screenshot, left_click, type, key...
@@ -394,6 +395,9 @@ $ curl -X POST https://boxe.example.com/exec -H "Authorization: Bearer boxe_..."
   admin opens or closes it; a new VM with the same name, or a copy, is not
   public. `private`, like `unshare`, stops new requests: a page already
   loading, or a WebSocket already open, goes on until it ends.
+- **Only WebSocket upgrades reach a VM.** After an upgrade boxed no longer
+  sees the requests on that connection, so it refuses any other protocol
+  (such as `h2c`), whose requests could carry a forged `X-Box-Email`.
 - **The terminal, the agent and the desktop are for who may use the VM.**
   They are a shell in the VM, like SSH. boxed serves them only to the member whose
   email is next to the GitHub username of the VM's owner, or of a member
@@ -414,7 +418,8 @@ $ curl -X POST https://boxe.example.com/exec -H "Authorization: Bearer boxe_..."
   VM `Cache-Control: private` and drops the headers meant for CDNs, so a
   CDN in front (Cloudflare caches `.js` and `.css` by default) never hands
   a page behind the login to someone else. Public ports too: a member's
-  page there may differ from a visitor's.
+  page there may differ from a visitor's, so every answer also has
+  `Vary: Cookie` and the browser does not show one in place of the other.
 - **VMs are untrusted.**
   - Each runs in its own Cloud Hypervisor process. The process runs as an
     unprivileged user with no capabilities, can open only its own disks,

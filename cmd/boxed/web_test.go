@@ -646,7 +646,7 @@ func TestWebWakesTheVM(t *testing.T) {
 	wt := newWebTest(t)
 	var woken []string
 	inUse := map[string]int{}
-	wt.web.wake = func(name string) error { woken = append(woken, name); return nil }
+	wt.web.wake = func(v VM) error { woken = append(woken, v.Name); return nil }
 	wt.web.busy = func(name string, d int) { inUse[name] += d }
 	wt.reply = func(http.ResponseWriter) {
 		if inUse["test"] != 1 {
@@ -664,7 +664,7 @@ func TestWebWakesTheVM(t *testing.T) {
 		t.Errorf("still in use after the request: %d", inUse["test"])
 	}
 
-	wt.web.wake = func(string) error { return errors.New("could not wake test up") }
+	wt.web.wake = func(VM) error { return errors.New("could not wake test up") }
 	if res := b.get("https://test.boxe.example/", nil); res.StatusCode != http.StatusBadGateway || !strings.Contains(body(res), "could not wake") {
 		t.Errorf("failed wake: %d", res.StatusCode)
 	}

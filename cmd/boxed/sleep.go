@@ -675,9 +675,20 @@ func (b *Box) sample(now time.Time) {
 // wake wakes the VM named name if it sleeps, and waits for its SSH server.
 // user: only who may use it may wake it; empty: any member (the web).
 func (b *Box) wake(user, name string) error {
+	return b.wakeIf(name, func(v VM) bool { return user == "" || b.store.HasAccess(v, user) })
+}
+
+// wakeVM wakes v, not a VM that took its name since: the web checked who
+// may reach v, not the new one.
+func (b *Box) wakeVM(v VM) error {
+	return b.wakeIf(v.Name, v.same)
+}
+
+// wakeIf wakes the VM named name if it sleeps and ok says so.
+func (b *Box) wakeIf(name string, ok func(VM) bool) error {
 	b.mu.Lock()
 	v, err := b.store.Get(name)
-	if err == nil && user != "" && !b.store.HasAccess(v, user) {
+	if err == nil && !ok(v) {
 		err = errNotFound
 	}
 	if err != nil || !b.hv.Sleeping(name) {

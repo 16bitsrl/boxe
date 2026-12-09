@@ -120,6 +120,11 @@ func TestWebPublicPort(t *testing.T) {
 		if cc := res.Header.Get("Cache-Control"); !strings.Contains(cc, "private") || strings.Contains(cc, "public") {
 			t.Errorf("Cache-Control %q", cc)
 		}
+		// The page may change once the visitor logs in: the browser must
+		// not reuse it.
+		if v := res.Header.Values("Vary"); !strings.Contains(strings.Join(v, ","), "Cookie") {
+			t.Errorf("Vary %q", v)
+		}
 	}
 	// A request that asks for a WebSocket and gets a page stays out of
 	// shared caches too.
@@ -171,20 +176,21 @@ func TestWebPublicPort(t *testing.T) {
 }
 
 // A public VM deleted while a request is on its way, and replaced by one
-// with the same name and address, is not reached.
+// with the same name and address, is not reached: even one of the same
+// owner, made in the same second.
 func TestPublicDoesNotReachAReplacedVM(t *testing.T) {
 	wt := newWebTest(t)
 	wt.web.store.SetPublic("test", vmWebPort)
 	store := wt.web.store
-	wt.web.wake = func(name string) error {
+	wt.web.wake = func(VM) error {
 		store.Delete("test")
-		store.Insert(&VM{Name: "test", Owner: "bob", CPUs: 1, Mem: "1G"})
+		store.Insert(&VM{Name: "test", Owner: "alice", CPUs: 1, Mem: "1G"})
 		return nil
 	}
 	wt.seen = nil
 	res := wt.browser("outsider").do("https://test.boxe.example/", nil)
 	if wt.seen != nil {
-		t.Fatal("the visitor reached bob's VM")
+		t.Fatal("the visitor reached the new VM")
 	}
 	if res.StatusCode != http.StatusBadGateway && res.StatusCode != http.StatusNotFound {
 		t.Errorf("status %d, want 502 or 404", res.StatusCode)
@@ -205,5 +211,22 @@ func TestPanelShowsPublic(t *testing.T) {
 	}
 	if _, page := b.page("/vm/nap"); strings.Contains(page, "open to anyone") {
 		t.Errorf("nap is said to be public:\n%s", page)
+	}
+}
+
+// Only WebSockets are upgraded: after another upgrade (h2c), the requests
+// on the connection would reach the VM without boxed seeing their headers,
+// X-Box-Email among them.
+func TestWebOnlyWebSocketUpgrades(t *testing.T) {
+	for _, handOff := range []bool{false, true} {
+		wt := newWebTest(t)
+		wt.web.handOff = handOff
+		wt.web.store.SetPublic("test", vmWebPort)
+		wt.seen = nil
+		res := wt.browser("outsider").do("https://test.boxe.example/", http.Header{
+			"Connection": {"Upgrade, HTTP2-Settings"}, "Upgrade": {"h2c"}, "Http2-Settings": {"AAMAAABkAAQAAP__"}})
+		if res.StatusCode != http.StatusBadRequest || wt.seen != nil {
+			t.Errorf("h2c (handOff %v): %d, reached the VM: %v", handOff, res.StatusCode, wt.seen != nil)
+		}
 	}
 }

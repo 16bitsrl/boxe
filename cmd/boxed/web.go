@@ -38,7 +38,7 @@ type Web struct {
 	vmLock *sync.RWMutex // Box.mu: VMs do not change while a connection to one opens
 	now    func() time.Time
 	health func() []string              // problems for /healthz; nil: always ok
-	wake   func(name string) error      // wakes a sleeping VM; nil: VMs never sleep
+	wake   func(v VM) error             // wakes v if it sleeps; nil: VMs never sleep
 	state  func(name string) string     // a VM's state, as ls shows it; nil: not known
 	busy   func(name string, delta int) // a request to the VM starts (+1) or ends (-1)
 	// ownerEmail is the IdP email of a VM owner (a GitHub user); "" if not
@@ -193,6 +193,12 @@ func (w *Web) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		w.acceptHandoff(rw, r, host)
 		return
 	}
+	// Only WebSockets: after another upgrade (h2c), the requests on the
+	// connection would reach the VM unseen, with any X-Box-Email.
+	if r.Header.Get("Upgrade") != "" && !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		http.Error(rw, "Only WebSocket upgrades are supported.", http.StatusBadRequest)
+		return
+	}
 	if token, ok := strings.CutPrefix(r.URL.Path, "/__boxe/share/"); ok {
 		w.openShare(rw, r, host, name, port, token)
 		return
@@ -241,7 +247,7 @@ func (w *Web) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if w.wake != nil {
-		if err := w.wake(v.Name); err != nil {
+		if err := w.wake(v); err != nil {
 			http.Error(rw, err.Error()+".", http.StatusBadGateway)
 			return
 		}
@@ -636,7 +642,7 @@ func dropBoxCookies(h http.Header) {
 
 // privateCache keeps a VM's answers out of shared caches: a CDN in front
 // (Cloudflare caches .js, .css and images by default) would hand a page
-// behind the login to anyone. The browser may still cache them.
+// behind the login to anyone. The browser may still cache them, per cookie.
 func privateCache(h http.Header) {
 	for _, k := range []string{"CDN-Cache-Control", "Cloudflare-CDN-Cache-Control", "Surrogate-Control"} {
 		h.Del(k)
@@ -654,6 +660,9 @@ func privateCache(h http.Header) {
 		}
 	}
 	h.Set("Cache-Control", strings.Join(keep, ", "))
+	// What a VM answers may change with the login (X-Box-Email): the
+	// browser must not reuse a page across it.
+	h.Add("Vary", "Cookie")
 }
 
 func (w *Web) redirectURI() string { return "https://" + w.cfg.Domain + "/oauth/callback" }

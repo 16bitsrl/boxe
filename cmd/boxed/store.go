@@ -28,6 +28,9 @@ type VM struct {
 	// PublicPort is the port anyone reaches at its address without logging
 	// in (ssh boxe public); 0: none.
 	PublicPort int
+	// UID tells this VM from any other that had or will have its name and
+	// address, even made by the same owner in the same second.
+	UID string
 }
 
 func (v VM) IP() string  { return vmAddr(v.Index).String() }
@@ -36,7 +39,7 @@ func (v VM) MAC() string { return fmt.Sprintf("02:42:0a:2a:%02x:%02x", v.Index>>
 // same tells whether o is still v: a VM deleted meanwhile may have passed
 // its name and address to someone else's.
 func (v VM) same(o VM) bool {
-	return v.Owner == o.Owner && v.Index == o.Index && v.Created.Equal(o.Created)
+	return v.UID == o.UID && v.Owner == o.Owner && v.Index == o.Index && v.Created.Equal(o.Created)
 }
 
 var errNotFound = errors.New("not found")
@@ -165,6 +168,15 @@ CREATE TABLE IF NOT EXISTS settings (
 	db.Exec("ALTER TABLE vms ADD COLUMN next_job TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE vms ADD COLUMN schedule TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE vms ADD COLUMN public_port INTEGER NOT NULL DEFAULT 0")
+	db.Exec("ALTER TABLE vms ADD COLUMN uid TEXT NOT NULL DEFAULT ''")
+	if _, err := db.Exec("UPDATE vms SET uid = lower(hex(randomblob(16))) WHERE uid = ''"); err != nil {
+		return nil, err
+	}
+	// A column that could not be added (a full disk) stops boxed here, not
+	// at every later query.
+	if _, err := db.Exec("SELECT " + vmCols + " FROM vms LIMIT 0"); err != nil {
+		return nil, fmt.Errorf("database schema: %w", err)
+	}
 	if _, err := db.Exec("ALTER TABLE user_keys ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''"); err == nil {
 		db.Exec("UPDATE user_keys SET updated_at = ?", time.Now().UTC().Format(time.RFC3339))
 	}
@@ -174,7 +186,7 @@ CREATE TABLE IF NOT EXISTS settings (
 func scanVM(row interface{ Scan(...any) error }) (VM, error) {
 	var v VM
 	var created, expires, next string
-	err := row.Scan(&v.Name, &v.Owner, &v.Index, &v.CPUs, &v.Mem, &created, &v.Image, &expires, &v.KeepAwake, &v.Egress, &next, &v.Schedule, &v.PublicPort)
+	err := row.Scan(&v.Name, &v.Owner, &v.Index, &v.CPUs, &v.Mem, &created, &v.Image, &expires, &v.KeepAwake, &v.Egress, &next, &v.Schedule, &v.PublicPort, &v.UID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, errNotFound
 	}
@@ -184,7 +196,7 @@ func scanVM(row interface{ Scan(...any) error }) (VM, error) {
 	return v, err
 }
 
-const vmCols = "name, owner, idx, cpus, mem, created_at, image, expires_at, keep_awake, egress, next_job, schedule, public_port"
+const vmCols = "name, owner, idx, cpus, mem, created_at, image, expires_at, keep_awake, egress, next_job, schedule, public_port, uid"
 
 func (s *Store) Get(name string) (VM, error) {
 	return scanVM(s.db.QueryRow("SELECT "+vmCols+" FROM vms WHERE name = ?", name))
@@ -228,12 +240,13 @@ func (s *Store) Insert(v *VM) error {
 	}
 	v.Index = int(idx.Int64)
 	v.Created = time.Now().UTC().Truncate(time.Second) // as stored
+	v.UID = randomString()
 	if v.Egress == "" {
 		v.Egress = egressAll
 	}
-	_, err = s.db.Exec("INSERT INTO vms ("+vmCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err = s.db.Exec("INSERT INTO vms ("+vmCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		v.Name, v.Owner, v.Index, v.CPUs, v.Mem, v.Created.Format(time.RFC3339), v.Image, timeCol(v.Expires), v.KeepAwake, v.Egress,
-		timeCol(v.NextJob), v.Schedule, v.PublicPort)
+		timeCol(v.NextJob), v.Schedule, v.PublicPort, v.UID)
 	return err
 }
 

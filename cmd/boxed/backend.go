@@ -246,6 +246,10 @@ func (w *Web) upgrade(rw http.ResponseWriter, r *http.Request, v VM, port int, e
 	}
 	defer res.Body.Close()
 	dropBoxCookies(res.Header)
+	if res.StatusCode == http.StatusSwitchingProtocols && !strings.EqualFold(res.Header.Get("Upgrade"), up) {
+		fail() // not what was asked for: boxed would not see what follows
+		return
+	}
 	if res.StatusCode != http.StatusSwitchingProtocols {
 		privateCache(res.Header)
 		for _, h := range hopHeaders {

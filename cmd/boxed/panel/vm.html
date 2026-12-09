@@ -57,12 +57,12 @@
   {{end}}
   </div>
   <h2>Web</h2>
-  {{if .VM.Public}}<p class="public"><b>Public.</b> <a href="{{.VM.Public}}" target="_blank" rel="noopener">{{.VM.Public}}</a> is open to anyone, without logging in.
-  To ask for a login again: <code>ssh {{.SSH}} private {{.VM.Name}}</code>.</p>{{end}}
+  <div data-live="public">{{if .VM.Public}}<p class="public"><b>Public.</b> <a href="{{.VM.Public}}" target="_blank" rel="noopener">{{.VM.Public}}</a> is open to anyone, without logging in.{{if .Manage}}
+  To ask for a login again: <code>ssh {{.SSH}} private {{.VM.Name}}</code>.{{end}}</p>{{end}}</div>
   <p>Port 8000 of the VM is <a href="{{.VM.URL}}" target="_blank" rel="noopener">{{.VM.URL}}</a>, open to the team after login.
   Ports 3000 to 9999 are <code>https://{{.VM.Name}}--3000.{{.Domain}}</code> and so on.</p>
-  <p>To show a port to someone outside the team: <code>ssh {{.SSH}} share {{.VM.Name}}</code>.{{if not .VM.Public}}
-  To open it to anyone: <code>ssh {{.SSH}} public {{.VM.Name}}</code>.{{end}}</p>
+  {{if .Manage}}<p>{{if .Owns}}To show a port to someone outside the team: <code>ssh {{.SSH}} share {{.VM.Name}}</code>.
+  {{end}}To open it to anyone: <code>ssh {{.SSH}} public {{.VM.Name}}</code>.</p>{{end}}
   {{if .Manage}}
   <h2>Manage</h2>
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}

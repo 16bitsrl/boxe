@@ -187,7 +187,7 @@ func (b *Box) help(cmd string) string {
   SSH share <name> [port]               a link that shows the VM (port 8000) to anyone who has it
   SSH unshare <name>                    make the VM's links stop working
   SSH public <name> [port]              open the VM's address (port 8000) to anyone, without logging in
-  SSH private <name>                    make the VM's address need a login again
+  SSH private <name>                    make the VM's address need a login again (share links stay)
   SSH access <name> [add|rm <member>]   let other members use a VM (or the whole team: team)
   SSH exec <name> <command>             run a command in a VM, as ssh <name>.SUFFIX <command> does
   SSH computer <name> <action>          drive the VM's desktop: screenshot, left_click, type, key...
@@ -828,7 +828,8 @@ func (b *Box) cmdPrivate(o output, user string, args []string) error {
 		return err
 	}
 	log.Printf("%s: made %s private%s", user, v.Name, whose(user, v, "is"))
-	o.print(done{v.Name, "private"}, fmt.Sprintf("%s needs a login again%s\n", v.Name, whose(user, v, "is")))
+	o.print(done{v.Name, "private"}, fmt.Sprintf("The address of %s needs a login again%s; its share links work until ssh %s unshare %s\n",
+		v.Name, whose(user, v, "is"), b.name, v.Name))
 	return nil
 }
 

@@ -241,7 +241,7 @@ func main() {
 		web.health = b.problems
 		web.state = b.vmState
 		if *sleepDir != "" {
-			web.wake = func(name string) error { return b.wake("", name) }
+			web.wake = b.wakeVM
 		}
 		web.busy = b.busy
 		web.ownerEmail = keys.Email

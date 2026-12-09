@@ -120,7 +120,7 @@ func TestShareLinkDoesNotReachAReplacedVM(t *testing.T) {
 	b := wt.browser("outsider")
 	b.get("https://test.boxe.example/__boxe/share/"+token, nil)
 	store := wt.web.store
-	wt.web.wake = func(name string) error {
+	wt.web.wake = func(VM) error {
 		store.Delete("test")
 		store.Insert(&VM{Name: "test", Owner: "bob", CPUs: 1, Mem: "1G"})
 		return nil
