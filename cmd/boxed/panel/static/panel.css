@@ -15,6 +15,7 @@
   --rule: #ddd2c7;
   --green: #2f6b3a;
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ease: cubic-bezier(.2, .7, .2, 1);
 }
 * { box-sizing: border-box; }
 body {
@@ -70,10 +71,32 @@ button, .button {
 }
 button:hover, .button:hover { background: var(--paper); }
 button.primary, .button.primary { background: var(--ink); color: var(--paper); }
-button.primary:hover, .button.primary:hover { background: #3a3331; }
+/* Same motion as the site's buttons: fills ease, a press sinks by a pixel,
+   and on a primary button the square leaves its notch, like the logo's. */
+button, .button { transition: background-color .2s var(--ease), transform .2s var(--ease); }
+button:not(.link):active, .button:active { transform: translateY(1px); }
+button.primary, .button.primary {
+  --n: 9px; position: relative; isolation: isolate;
+  background: transparent; border-color: transparent; padding-right: calc(12px + var(--n));
+}
+button.primary::before, .button.primary::before {
+  content: ""; position: absolute; inset: -1px; z-index: -1; background: var(--ink);
+  clip-path: polygon(0 0, calc(100% - var(--n)) 0, calc(100% - var(--n)) var(--n), 100% var(--n), 100% 100%, 0 100%);
+  transition: background-color .2s var(--ease);
+}
+button.primary::after, .button.primary::after {
+  content: ""; position: absolute; right: -1px; top: -1px; width: var(--n); height: var(--n);
+  background: var(--red); transition: transform .3s cubic-bezier(.3, 1.6, .5, 1);
+}
+button.primary:hover, .button.primary:hover { background: transparent; }
+button.primary:hover::before, .button.primary:hover::before { background: #000; }
+button.primary:hover::after, .button.primary:hover::after,
+button.primary:focus-visible::after, .button.primary:focus-visible::after { transform: translate(80%, -80%); }
+@media (prefers-reduced-motion: reduce) { button, .button, button.primary::after, .button.primary::after { transition: none; } }
 .heading-actions { display: flex; align-items: stretch; flex-wrap: wrap; gap: 10px; }
 .heading-actions .cmd { margin: 0; }
 .heading-actions .button { display: flex; align-items: center; min-height: 36px; padding: 0 14px; font-size: 14px; }
+.heading-actions .button.primary { padding-right: calc(14px + var(--n)); }
 .follow { display: flex; align-items: center; gap: 6px; padding: 8px 0; font-weight: 600; font-size: 14px; cursor: pointer; }
 .follow[hidden] { display: none; }
 .follow input { margin: 0; accent-color: var(--red); }
@@ -87,7 +110,7 @@ button.primary:hover, .button.primary:hover { background: #3a3331; }
 .field input:focus-visible, .field select:focus-visible, .field textarea:focus-visible { outline: 2px solid var(--red); outline-offset: 1px; }
 .field .hint { margin-top: 6px; }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.form button.primary { justify-self: start; padding: 10px 16px; font-size: 14px; }
+.form button.primary { justify-self: start; padding: 10px calc(16px + var(--n)) 10px 16px; font-size: 14px; }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
 .small { padding: 5px 8px; font-size: 12px; }
 button.link { border: 0; background: none; padding: 0; font: inherit; }
