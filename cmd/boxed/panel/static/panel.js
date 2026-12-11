@@ -1,6 +1,7 @@
 // Copy buttons: hidden without JavaScript, where the command stays readable.
 const copyButtons = (root) => {
   for (const b of root.querySelectorAll("button.copy")) {
+    b.type = "button"; // in a form, it copies: it does not send the form
     b.hidden = false;
     b.addEventListener("click", async () => {
       // An icon keeps its icon and says it with a color.
@@ -22,7 +23,9 @@ const copyButtons = (root) => {
 // The command of a form, as the fields change: the words of its fields
 // with data-arg (a flag, or "" for a word of its own), unless empty or at
 // their default, quoted as a shell wants them (as cmdLine in panel.go).
-const quote = (w) => (/^[A-Za-z0-9._\/:=@%+\p{So}\p{Sk}\p{Mn}\u200D-]+$/u.test(w) ? w : "'" + w.replaceAll("'", "'\\''") + "'");
+// Emoji only outside ASCII: ` and ^ are symbols too, which shells read.
+const quote = (w) =>
+  /^(?:[A-Za-z0-9._\/:=@%+-]|(?![\x00-\x7f])[\p{So}\p{Sk}\p{Mn}\u200D])+$/u.test(w) ? w : "'" + w.replaceAll("'", "'\\''") + "'";
 for (const cmd of document.querySelectorAll(".cmd[data-cmd]")) {
   const form = cmd.closest("form");
   if (form.matches(".add-integration")) continue; // its own, below
@@ -31,7 +34,8 @@ for (const cmd of document.querySelectorAll(".cmd[data-cmd]")) {
   const update = () => {
     const words = [cmd.dataset.cmd];
     for (const f of form.querySelectorAll("[data-arg]")) {
-      const v = f.value.trim();
+      // As the server reads it: a comment's spaces are one space.
+      const v = f.name === "comment" ? f.value.trim().replace(/\s+/g, " ") : f.value.trim();
       if (v === "" || v === f.dataset.default) continue;
       if (f.dataset.arg) words.push(f.dataset.arg);
       words.push(quote(v));
@@ -66,7 +70,7 @@ if (addIntegration) {
     if (d.kind === "github") {
       words.push("--token", "-");
       if (readOnly.checked) words.push("--read-only");
-    } else if (d.header || header.value.trim() || secret.value.trim()) {
+    } else if (!d.webhook && (d.header || header.value.trim() || secret.value.trim())) {
       words.push("--target", quote(target.value.trim() || d.target || "URL"), "--header", "-");
     } else {
       words.push("--target", "-");
@@ -201,6 +205,9 @@ const vmList = (() => {
       }
       out.push(...p.rows);
     }
+    // The rows not shown stay, hidden, so they keep getting their state.
+    for (const r of rows) r.hidden = !shown.includes(r);
+    out.push(...rows.filter((r) => r.hidden));
     tbody.replaceChildren(...out);
     none.hidden = shown.length > 0;
     const now = new URLSearchParams(location.search);

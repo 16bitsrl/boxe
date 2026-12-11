@@ -2,7 +2,7 @@
 <div class="heading">
   <h1>Integrations</h1>
   {{if .User}}<div class="heading-actions">
-    <div class="cmd"><code><b>$</b> ssh {{.SSH}} integrations</code><button class="copy" data-copy="ssh {{.SSH}} integrations" hidden>Copy</button></div>
+    <div class="cmd"><code><b>$</b> ssh {{.SSH}} integrations</code><button type="button" class="copy" data-copy="ssh {{.SSH}} integrations" hidden>Copy</button></div>
     <a class="button primary" href="#add"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add integration</a>
   </div>{{end}}
 </div>
@@ -37,7 +37,7 @@
   </dl>
   <div class="use">
     <span>In a VM</span>
-    <div class="cmd"><code><b>$</b> {{.Use}}</code><button class="copy" data-copy="{{.Use}}" hidden title="Copy the command">Copy</button></div>
+    <div class="cmd"><code><b>$</b> {{.Use}}</code><button type="button" class="copy" data-copy="{{.Use}}" hidden title="Copy the command">Copy</button></div>
   </div>
   {{if and (not .All) .Others}}
   <form class="manage" method="post" action="/integrations/{{.Name}}/attach">
@@ -47,7 +47,7 @@
     <button>Attach</button>
     <div class="said">
       <span>The same as</span>
-      <div class="cmd" data-cmd="ssh {{$.SSH}} {{.Cmds.attach}}"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.attach}} {{index .Others 0}}</code><button class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.attach}} {{index .Others 0}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd" data-cmd="ssh {{$.SSH}} {{.Cmds.attach}}"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.attach}} {{index .Others 0}}</code><button type="button" class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.attach}} {{index .Others 0}}" hidden title="Copy the command">Copy</button></div>
     </div>
   </form>
   {{end}}
@@ -58,14 +58,14 @@
     <button>Only some VMs</button>
     <div class="said">
       <span>The same as</span>
-      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.notall}}</code><button class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.notall}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.notall}}</code><button type="button" class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.notall}}" hidden title="Copy the command">Copy</button></div>
     </div>
     {{else}}<input type="hidden" name="on" value="1">
     <p><b>All VMs</b> Every VM of yours calls it, also those you make later.</p>
     <button>Use in all VMs</button>
     <div class="said">
       <span>The same as</span>
-      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.all}}</code><button class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.all}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.all}}</code><button type="button" class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.all}}" hidden title="Copy the command">Copy</button></div>
     </div>
     {{end}}
   </form>
@@ -75,7 +75,7 @@
     <button class="danger">Delete</button>
     <div class="said">
       <span>The same as</span>
-      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.rm}}</code><button class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.rm}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.rm}}</code><button type="button" class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.rm}}" hidden title="Copy the command">Copy</button></div>
     </div>
   </form>
 </section>
@@ -121,11 +121,11 @@
   <div class="field" data-for="github">
     <label for="token">Token</label>
     <input id="token" name="token" type="password" placeholder="github_pat_…" autocomplete="off">
-    <label class="check"><input type="checkbox" name="read_only"> Read only: clone and fetch, no push</label>
+    <label class="check"><input type="checkbox" name="read_only"{{if .Add.ReadOnly}} checked{{end}}> Read only: clone and fetch, no push</label>
   </div>
   <div class="said">
     <span>The same as</span>
-    <div class="cmd" data-cmd="ssh {{.SSH}} integrations add"><code><b>$</b> ssh {{.SSH}} {{.Cmds.add}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.add}}" hidden title="Copy the command">Copy</button></div>
+    <div class="cmd" data-cmd="ssh {{.SSH}} integrations add"><code><b>$</b> ssh {{.SSH}} {{.Cmds.add}}</code><button type="button" class="copy" data-copy="ssh {{.SSH}} {{.Cmds.add}}" hidden title="Copy the command">Copy</button></div>
   </div>
   <p class="hint">In a terminal the command asks for the key (for a webhook, its URL), so it stays out of your shell's history.</p>
   <button class="primary">Add integration</button>
@@ -143,7 +143,7 @@
       <td><b>{{.Label}}</b></td>
       <td>{{if .Set}}<span class="on">{{.Shown}}</span>{{else}}<span class="muted">{{.Shown}}</span>{{end}}</td>
       <td><code>{{.InVMs}}</code></td>
-      <td class="actions"><div class="cmd small-cmd"><code><b>$</b> ssh {{$.SSH}} llm set {{.Provider}}</code><button class="copy" data-copy="ssh {{$.SSH}} llm set {{.Provider}}" hidden title="Copy the command">Copy</button></div></td>
+      <td class="actions"><div class="cmd small-cmd"><code><b>$</b> ssh {{$.SSH}} llm set {{.Provider}}</code><button type="button" class="copy" data-copy="ssh {{$.SSH}} llm set {{.Provider}}" hidden title="Copy the command">Copy</button></div></td>
     </tr>
     {{end}}
     </tbody>

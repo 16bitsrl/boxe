@@ -80,7 +80,10 @@ func presetOf(j integrationJSON) preset {
 }
 
 // addForm is the form of a new integration, as typed: never its secrets.
-type addForm struct{ Preset, Name, Target, Header string }
+type addForm struct {
+	Preset, Name, Target, Header string
+	ReadOnly                     bool
+}
 
 // igRow is an integration as the page shows it.
 type igRow struct {
@@ -103,6 +106,15 @@ type vmIntegration struct {
 	Name, Label   string
 	Attached, All bool
 	Cmd           string // attach or detach
+}
+
+// vmWord is the VM name as integrations attach and detach read it: a VM
+// named all is vm:all, all alone means every VM.
+func vmWord(name string) string {
+	if name == "all" {
+		return "vm:all"
+	}
+	return name
 }
 
 // runJSON runs line as user with --json and reads its answer into v.
@@ -245,6 +257,9 @@ func addCommand(f addForm) []string {
 	if target == "" {
 		target = pr.Target
 	}
+	if target == "" {
+		target = "URL" // as panel.js shows it until one is typed
+	}
 	if pr.Header == "" && f.Header == "" {
 		return append(words, "--target", "-")
 	}
@@ -255,10 +270,18 @@ func addCommand(f addForm) []string {
 // answers to its questions.
 func (w *Web) addIntegration(r *http.Request) (addForm, []string, []string, error) {
 	f := addForm{Preset: r.PostFormValue("preset"), Name: strings.TrimSpace(r.PostFormValue("name")),
-		Target: strings.TrimSpace(r.PostFormValue("target")), Header: strings.TrimSpace(r.PostFormValue("header"))}
+		Header: strings.TrimSpace(r.PostFormValue("header")), ReadOnly: r.PostFormValue("read_only") != ""}
 	pr, ok := presetNamed(f.Preset)
 	if !ok {
 		return f, nil, nil, fmt.Errorf("unknown kind of integration %q", f.Preset)
+	}
+	target := strings.TrimSpace(r.PostFormValue("target"))
+	secret := strings.TrimSpace(r.PostFormValue("secret"))
+	// A webhook's URL is its secret: it goes in as an answer, and does not
+	// go back to the form.
+	webhook := pr.Webhook() || (pr.Kind == kindHTTP && secret == "" && f.Header == "" && pr.Header == "")
+	if pr.Kind == kindHTTP && !webhook {
+		f.Target = target
 	}
 	if err := oneWord("name", f.Name); err != nil {
 		return f, nil, nil, err
@@ -266,21 +289,19 @@ func (w *Web) addIntegration(r *http.Request) (addForm, []string, []string, erro
 	if f.Name == "" {
 		return f, nil, nil, fmt.Errorf("give it a name")
 	}
-	secret := strings.TrimSpace(r.PostFormValue("secret"))
 	var words, answers []string
 	switch {
 	case pr.Kind == kindGitHub:
-		f.Target, f.Header = "", ""
+		f.Header = ""
 		words = []string{"integrations", "add", kindGitHub, f.Name, "--token", "-"}
 		answers = []string{strings.TrimSpace(r.PostFormValue("token"))}
-		if r.PostFormValue("read_only") != "" {
+		if f.ReadOnly {
 			words = append(words, "--read-only")
 		}
-	case secret == "" && f.Header == "" && pr.Header == "":
-		// A webhook: its URL is the secret, it goes in as an answer.
+	case webhook:
+		f.Header = ""
 		words = []string{"integrations", "add", kindHTTP, f.Name, "--target", "-"}
-		answers = []string{f.Target}
-		f.Target = ""
+		answers = []string{target}
 	default:
 		if f.Target == "" {
 			f.Target = pr.Target
@@ -293,6 +314,9 @@ func (w *Web) addIntegration(r *http.Request) (addForm, []string, []string, erro
 		}
 		if err := oneWord("URL", f.Target); err != nil {
 			return f, nil, nil, err
+		}
+		if f.Target == "" || f.Target == "-" {
+			return f, nil, nil, fmt.Errorf("give the URL of the API")
 		}
 		if pr.Prefix != "" && !strings.HasPrefix(secret, pr.Prefix) {
 			secret = pr.Prefix + secret
@@ -338,7 +362,7 @@ func (w *Web) actIntegration(rw http.ResponseWriter, r *http.Request, name, acti
 	case "attach", "detach":
 		vm := r.PostFormValue("vm")
 		err = oneWord("VM", vm)
-		words = []string{"integrations", action, name, vm}
+		words = []string{"integrations", action, name, vmWord(vm)}
 	case "delete":
 		words = []string{"integrations", "rm", name}
 	}
@@ -381,7 +405,7 @@ func (w *Web) vmIntegrations(user, vm string) []vmIntegration {
 		if in.Attached {
 			do = "detach"
 		}
-		in.Cmd = cmdLine([]string{"integrations", do, j.Name, vm})
+		in.Cmd = cmdLine([]string{"integrations", do, j.Name, vmWord(vm)})
 		out = append(out, in)
 	}
 	return out

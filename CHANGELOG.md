@@ -4,6 +4,27 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.10.1 (2026-12-11)
+
+Fixes from a review of v0.9.0 and v0.10.0.
+
+- **Copy buttons in the panel's forms no longer send the form.** Copying
+  the command of Restart restarted the VM, and so on for every action
+  with its command shown.
+- **Commands the panel shows quote `` ` `` and `^`.** Since v0.9.0 they
+  were left bare like emoji, so a comment such as `` `cmd` `` could run on
+  the computer of whoever pasted the command.
+- A VM named `all` gets an integration for itself from the panel
+  (`vm:all`), not every VM.
+- The URL of a webhook no longer comes back in the form after a mistake,
+  nor shows in the command after switching from another service.
+- Members who may use a VM can wake it from its page, as over SSH.
+- Resizing from a page opened before someone else resized the VM changes
+  only what the form changed.
+- Fields of the panel refuse values starting with `--`; the list of VMs
+  keeps updating the rows a filter hides; GitHub's read-only choice
+  survives a mistake in the form.
+
 ## v0.10.0 (2026-12-11)
 
 - **The panel has an Integrations page.** It lists your integrations

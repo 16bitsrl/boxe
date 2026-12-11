@@ -690,3 +690,15 @@ func TestAttachToAllVMs(t *testing.T) {
 		t.Errorf("all over another on one VM: %v %s", ok, errOut)
 	}
 }
+
+// The way out of a GitHub conflict names what to detach: all, if it is for all.
+func TestGitHubConflictWithAllSaysAll(t *testing.T) {
+	c := newCLI(t, "alice")
+	c.must("alice", "new test")
+	c.must("alice", "integrations add github gh1 --token ghp_one")
+	c.must("alice", "integrations add github gh2 --token ghp_two")
+	c.must("alice", "integrations attach gh1 all")
+	if _, errOut, _ := c.run("alice", "integrations attach gh2 test"); !strings.Contains(errOut, "integrations detach gh1 all") {
+		t.Errorf("%s", errOut)
+	}
+}

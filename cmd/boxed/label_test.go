@@ -29,8 +29,8 @@ func TestCommentAndEmoji(t *testing.T) {
 		t.Errorf("ls --json: %+v", list)
 	}
 	// Quoted as the panel sends it: one word, kept as typed.
-	c.must("alice", `comment test 'it''s a "demo"'`)
-	if v, _ := c.box.store.Get("test"); v.Comment != `its a "demo"` {
+	c.must("alice", "comment test "+cmdLine([]string{`it's a "demo"`}))
+	if v, _ := c.box.store.Get("test"); v.Comment != `it's a "demo"` {
 		t.Errorf("quoted comment %q", v.Comment)
 	}
 

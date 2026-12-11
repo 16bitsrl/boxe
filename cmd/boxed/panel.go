@@ -14,7 +14,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -222,15 +221,29 @@ func copyCommand(src, name string) []string {
 	return []string{"cp", src, name}
 }
 
-// safeWord needs no quotes: emoji neither (symbols, their modifiers and joiners).
-var safeWord = regexp.MustCompile(`^[A-Za-z0-9._/:=@%+\p{So}\p{Sk}\p{Mn}\x{200D}-]+$`)
+// safeWord needs no quotes: these ASCII characters, and emoji (symbols,
+// their modifiers and joiners) outside ASCII, which shells read as text;
+// ASCII symbols such as ` and ^ get quotes.
+func safeWord(w string) bool {
+	for _, r := range w {
+		switch {
+		case r < 0x80 && !strings.ContainsRune(safeASCII, r):
+			return false
+		case r >= 0x80 && r != 0x200D && !unicode.In(r, unicode.So, unicode.Sk, unicode.Mn):
+			return false
+		}
+	}
+	return w != ""
+}
+
+const safeASCII = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/:=@%+-"
 
 // cmdLine writes words as a command line, quoted as a shell wants them
 // (panel.js does the same).
 func cmdLine(words []string) string {
 	var q []string
 	for _, w := range words {
-		if !safeWord.MatchString(w) {
+		if !safeWord(w) {
 			w = "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
 		}
 		q = append(q, w)
@@ -239,9 +252,9 @@ func cmdLine(words []string) string {
 }
 
 // oneWord refuses what would not stay one word of the command line, even
-// quoted: run reads --agent before it reads quotes.
+// quoted: run reads --agent before it reads quotes, and --json anywhere.
 func oneWord(field, value string) error {
-	if strings.ContainsFunc(value, unicode.IsSpace) {
+	if strings.ContainsFunc(value, unicode.IsSpace) || strings.HasPrefix(value, "--") {
 		return fmt.Errorf("invalid %s %q", field, value)
 	}
 	return nil
@@ -587,8 +600,16 @@ func (w *Web) act(rw http.ResponseWriter, r *http.Request, name, action string) 
 		return
 	}
 	// Its owner or an admin; restart and remove check it again, and copy
-	// only copies the member's own.
-	v, ok := w.manages(rw, p, name)
+	// only copies the member's own. Who may use it may wake it, as over SSH.
+	var v vmJSON
+	if action == "wake" {
+		if v, ok = w.find(rw, p, name); ok && v.Owner != p.User && !p.Admin && !w.usable(v, p.User) {
+			w.notFound(rw, p)
+			ok = false
+		}
+	} else {
+		v, ok = w.manages(rw, p, name)
+	}
 	if !ok {
 		return
 	}
@@ -618,11 +639,20 @@ func (w *Web) act(rw http.ResponseWriter, r *http.Request, name, action string) 
 	case "resize":
 		cpu, mem := r.PostFormValue("cpu"), r.PostFormValue("mem")
 		err = errors.Join(oneWord("CPU", cpu), oneWord("RAM", mem))
-		words = resizeCommand(v, cpu, mem)
+		// What the page showed: only what the form changed changes, also
+		// if the VM changed since.
+		was := v
+		if n, e := strconv.Atoi(r.PostFormValue("was_cpu")); e == nil {
+			was.CPUs = n
+		}
+		if m := r.PostFormValue("was_mem"); m != "" {
+			was.Mem = m
+		}
+		words = resizeCommand(was, cpu, mem)
 	case "attach", "detach":
 		ig := r.PostFormValue("integration")
 		err = oneWord("integration", ig)
-		words = []string{"integrations", action, ig, v.Name}
+		words = []string{"integrations", action, ig, vmWord(v.Name)}
 	default:
 		words = []string{map[string]string{"delete": "rm"}[action], v.Name}
 		if words[0] == "" {
@@ -636,7 +666,7 @@ func (w *Web) act(rw http.ResponseWriter, r *http.Request, name, action string) 
 	}
 	if _, err := w.run(p.User, cmdLine(words)+" --json"); err != nil {
 		p.Error = sentence(err)
-		w.vmPage(rw, http.StatusInternalServerError, p, v, "")
+		w.vmPage(rw, http.StatusBadRequest, p, v, "")
 		return
 	}
 	log.Printf("web: %s (%s): %s %s", email, p.User, action, v.Name)

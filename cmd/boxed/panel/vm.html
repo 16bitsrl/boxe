@@ -10,7 +10,7 @@
     <span data-live="public-badge">{{if .VM.Public}}<span class="badge public">public</span>{{end}}</span>
   </div>
   {{if .VM.Comment}}<p class="comment">{{.VM.Comment}}</p>{{end}}
-  <div class="cmd"><code><b>$</b> ssh {{.VM.SSH}}</code><button class="copy" data-copy="ssh {{.VM.SSH}}" hidden>Copy</button></div>
+  <div class="cmd"><code><b>$</b> ssh {{.VM.SSH}}</code><button type="button" class="copy" data-copy="ssh {{.VM.SSH}}" hidden>Copy</button></div>
   </div>
   <div class="links">
     {{range .Links}}<a class="button" href="{{.URL}}" target="_blank" rel="noopener">{{.Label}}</a>{{end}}
@@ -84,13 +84,17 @@
     {{else}}<span class="off">Not attached</span> <button>Attach</button>{{end}}
     {{if not .All}}<div class="said">
       <span>The same as</span>
-      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmd}}</code><button class="copy" data-copy="ssh {{$.SSH}} {{.Cmd}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmd}}</code><button type="button" class="copy" data-copy="ssh {{$.SSH}} {{.Cmd}}" hidden title="Copy the command">Copy</button></div>
     </div>{{end}}
   </form>
   {{end}}
   {{else}}
   <p>VMs call APIs and webhooks through integrations, without seeing their keys. <a href="/integrations">Add one</a>.</p>
   {{end}}
+  {{end}}
+  {{if and .Wake (not .Manage)}}
+  <h2>Wake</h2>
+  {{template "wake" .}}
   {{end}}
   {{if .Manage}}
   <h2>Manage</h2>
@@ -102,7 +106,7 @@
     <button>Save</button>
     <div class="said">
       <span>The same as</span>
-      <div class="cmd" data-cmd="ssh {{.SSH}} comment {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.comment}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.comment}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd" data-cmd="ssh {{.SSH}} comment {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.comment}}</code><button type="button" class="copy" data-copy="ssh {{.SSH}} {{.Cmds.comment}}" hidden title="Copy the command">Copy</button></div>
     </div>
   </form>
   <form class="manage" method="post" action="/vm/{{.VM.Name}}/emoji">
@@ -113,7 +117,7 @@
     <div class="emojis" hidden>{{range .Emojis}}<button type="button" class="pick" data-emoji="{{.}}" title="Use {{.}}">{{.}}</button>{{end}}</div>
     <div class="said">
       <span>The same as</span>
-      <div class="cmd" data-cmd="ssh {{.SSH}} emoji {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.emoji}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.emoji}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd" data-cmd="ssh {{.SSH}} emoji {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.emoji}}</code><button type="button" class="copy" data-copy="ssh {{.SSH}} {{.Cmds.emoji}}" hidden title="Copy the command">Copy</button></div>
     </div>
   </form>
   {{if .Owns}}
@@ -124,19 +128,21 @@
     <button>Copy</button>
     <div class="said">
       <span>The same as</span>
-      <div class="cmd" data-cmd="ssh {{.SSH}} cp {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.cp}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.cp}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd" data-cmd="ssh {{.SSH}} cp {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.cp}}</code><button type="button" class="copy" data-copy="ssh {{.SSH}} {{.Cmds.cp}}" hidden title="Copy the command">Copy</button></div>
     </div>
   </form>
   {{end}}
   <form class="manage" method="post" action="/vm/{{.VM.Name}}/resize">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="was_cpu" value="{{.VM.CPUs}}">
+    <input type="hidden" name="was_mem" value="{{.VM.Mem}}">
     <p><b>Resize</b> Other CPUs or RAM: the VM restarts, its disk stays.</p>
     <label>CPU <select name="cpu" data-arg="--cpu" data-default="{{.VM.CPUs}}">{{range .CPUs}}<option value="{{.}}"{{if eq . (print $.VM.CPUs)}} selected{{end}}>{{.}}</option>{{end}}</select></label>
     <label>RAM <select name="mem" data-arg="--mem" data-default="{{.VM.Mem}}">{{range .Mems}}<option value="{{.}}"{{if eq . $.VM.Mem}} selected{{end}}>{{.}}</option>{{end}}</select></label>
     <button>Resize</button>
     <div class="said">
       <span>The same as</span>
-      <div class="cmd" data-cmd="ssh {{.SSH}} resize {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.resize}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.resize}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd" data-cmd="ssh {{.SSH}} resize {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.resize}}</code><button type="button" class="copy" data-copy="ssh {{.SSH}} {{.Cmds.resize}}" hidden title="Copy the command">Copy</button></div>
     </div>
   </form>
   {{if .Sleep}}
@@ -146,19 +152,11 @@
     <button>Sleep</button>
     <div class="said">
       <span>The same as</span>
-      <div class="cmd"><code><b>$</b> ssh {{.SSH}} {{.Cmds.sleep}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.sleep}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd"><code><b>$</b> ssh {{.SSH}} {{.Cmds.sleep}}</code><button type="button" class="copy" data-copy="ssh {{.SSH}} {{.Cmds.sleep}}" hidden title="Copy the command">Copy</button></div>
     </div>
   </form>
   {{else if .Wake}}
-  <form class="manage" method="post" action="/vm/{{.VM.Name}}/wake">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <p><b>Wake</b> Wakes the VM up now, where it left off.</p>
-    <button>Wake</button>
-    <div class="said">
-      <span>The same as</span>
-      <div class="cmd"><code><b>$</b> ssh {{.SSH}} {{.Cmds.wake}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.wake}}" hidden title="Copy the command">Copy</button></div>
-    </div>
-  </form>
+  {{template "wake" .}}
   {{end}}
   <form class="manage" method="post" action="/vm/{{.VM.Name}}/restart">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -166,7 +164,7 @@
     <button>Restart</button>
     <div class="said">
       <span>The same as</span>
-      <div class="cmd"><code><b>$</b> ssh {{.SSH}} {{.Cmds.restart}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.restart}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd"><code><b>$</b> ssh {{.SSH}} {{.Cmds.restart}}</code><button type="button" class="copy" data-copy="ssh {{.SSH}} {{.Cmds.restart}}" hidden title="Copy the command">Copy</button></div>
     </div>
   </form>
   <form class="manage" method="post" action="/vm/{{.VM.Name}}/delete">
@@ -177,9 +175,20 @@
     <button class="danger">Delete {{.VM.Name}}</button>
     <div class="said">
       <span>The same as</span>
-      <div class="cmd"><code><b>$</b> ssh {{.SSH}} {{.Cmds.rm}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.rm}}" hidden title="Copy the command">Copy</button></div>
+      <div class="cmd"><code><b>$</b> ssh {{.SSH}} {{.Cmds.rm}}</code><button type="button" class="copy" data-copy="ssh {{.SSH}} {{.Cmds.rm}}" hidden title="Copy the command">Copy</button></div>
     </div>
   </form>
   {{end}}
 </div>
+{{end}}
+{{define "wake"}}
+  <form class="manage" method="post" action="/vm/{{.VM.Name}}/wake">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <p><b>Wake</b> Wakes the VM up now, where it left off.</p>
+    <button>Wake</button>
+    <div class="said">
+      <span>The same as</span>
+      <div class="cmd"><code><b>$</b> ssh {{.SSH}} {{.Cmds.wake}}</code><button type="button" class="copy" data-copy="ssh {{.SSH}} {{.Cmds.wake}}" hidden title="Copy the command">Copy</button></div>
+    </div>
+  </form>
 {{end}}

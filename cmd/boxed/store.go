@@ -184,6 +184,9 @@ CREATE TABLE IF NOT EXISTS settings (
 	if _, err := db.Exec("SELECT " + vmCols + " FROM vms LIMIT 0"); err != nil {
 		return nil, fmt.Errorf("database schema: %w", err)
 	}
+	if _, err := db.Exec("SELECT " + integrationCols + " FROM integrations LIMIT 0"); err != nil {
+		return nil, fmt.Errorf("database schema: %w", err)
+	}
 	if _, err := db.Exec("ALTER TABLE user_keys ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''"); err == nil {
 		db.Exec("UPDATE user_keys SET updated_at = ?", time.Now().UTC().Format(time.RFC3339))
 	}

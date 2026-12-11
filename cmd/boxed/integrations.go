@@ -288,7 +288,11 @@ func (b *Box) attach(o output, user, name, vm string, on bool) error {
 	// git and the API know one token per VM: the one at github.int.
 	if ig.Kind == kindGitHub {
 		if cur, err := b.store.Attached(v, "github"); err == nil && cur.Name != name {
-			return fmt.Errorf("%s already has the GitHub integration %s: detach it first (ssh %s integrations detach %s %s)", v.Name, cur.Name, b.name, cur.Name, v.Name)
+			from := v.Name
+			if cur.All {
+				from = "all"
+			}
+			return fmt.Errorf("%s already has the GitHub integration %s: detach it first (ssh %s integrations detach %s %s)", v.Name, cur.Name, b.name, cur.Name, from)
 		}
 	}
 	if err := b.store.Attach(v, name); err != nil {

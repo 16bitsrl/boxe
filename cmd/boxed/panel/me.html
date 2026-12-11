@@ -16,8 +16,8 @@
 <h2>Set up SSH</h2>
 <div class="card">
   <p>Once per computer, so that <code>ssh &lt;vm&gt;.boxe</code> works:</p>
-  <div class="cmd"><code><b>$</b> ssh {{.SSH}} ssh-config &gt;&gt; ~/.ssh/config</code><button class="copy" data-copy="ssh {{.SSH}} ssh-config >> ~/.ssh/config" hidden>Copy</button></div>
-  <div class="cmd"><code><b>$</b> ssh {{.SSH}} known-hosts &gt;&gt; ~/.ssh/known_hosts</code><button class="copy" data-copy="ssh {{.SSH}} known-hosts >> ~/.ssh/known_hosts" hidden>Copy</button></div>
+  <div class="cmd"><code><b>$</b> ssh {{.SSH}} ssh-config &gt;&gt; ~/.ssh/config</code><button type="button" class="copy" data-copy="ssh {{.SSH}} ssh-config >> ~/.ssh/config" hidden>Copy</button></div>
+  <div class="cmd"><code><b>$</b> ssh {{.SSH}} known-hosts &gt;&gt; ~/.ssh/known_hosts</code><button type="button" class="copy" data-copy="ssh {{.SSH}} known-hosts >> ~/.ssh/known_hosts" hidden>Copy</button></div>
 </div>
 {{end}}
 <h2>Sessions</h2>

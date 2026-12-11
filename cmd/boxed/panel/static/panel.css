@@ -98,6 +98,7 @@ table.vms { width: 100%; border-collapse: collapse; }
 .vms th { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .5px; color: var(--muted); text-align: left; padding: 0 10px 10px; border-bottom: 2px solid var(--ink); }
 .vms td { padding: 12px 10px; border-bottom: 1px solid var(--rule); vertical-align: middle; }
 .vms tr:last-child td { border-bottom: 0; }
+.vms tr[hidden] { display: none !important; }
 .vms .num { text-align: right; font: 13px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .vms th.num { font-size: 11px; }
 .vms .name { font: 600 15px var(--mono); }
