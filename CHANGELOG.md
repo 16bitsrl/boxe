@@ -4,6 +4,23 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.9.0 (2026-12-11)
+
+- **The panel's list of VMs filters, sorts and groups.** Type to filter
+  (`/` to start, Escape to clear) by name, owner, image or comment; show
+  only yours, the running, sleeping or public ones; sort by name, age, CPU,
+  RAM or disk; group by state or owner. All of it stays in the address.
+- **`ssh boxe comment <name> [text]`** says what a VM is for and
+  **`ssh boxe emoji <name> [emoji]`** marks it; the panel shows both in the
+  list and on the VM's page, and sets them. The owner or an admin can do
+  it; without a value they are cleared. `ls --json` has `comment` and
+  `emoji`.
+- Each VM in the list has buttons for its web page, terminal and agent
+  (for who may use it) and to copy its `ssh` command, and a clearer PUBLIC
+  mark.
+- The page of a VM resizes it, and puts it to sleep or wakes it up, with
+  the same commands as over SSH.
+
 ## v0.8.1 (2026-12-09)
 
 - **Only WebSocket upgrades reach a VM.** Another upgrade (such as `h2c`)
