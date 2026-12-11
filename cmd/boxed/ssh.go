@@ -184,6 +184,8 @@ func (b *Box) help(cmd string) string {
   SSH sleep <name>                      put a VM to sleep now (it wakes up when you connect)
   SSH wake <name>                       wake a VM up
   SSH keep-awake <name> on|off          never put this VM to sleep when unused
+  SSH comment <name> [text]             say what a VM is for (shown in the panel; no text: none)
+  SSH emoji <name> [emoji]              mark a VM with an emoji in the panel (none: no emoji)
   SSH share <name> [port]               a link that shows the VM (port 8000) to anyone who has it
   SSH unshare <name>                    make the VM's links stop working
   SSH public <name> [port]              open the VM's address (port 8000) to anyone, without logging in
@@ -316,6 +318,10 @@ func (b *Box) run(w io.Writer, ask func(prompt string) (string, error), user, li
 		err = b.cmdWake(o, user, args[1:])
 	case args[0] == "keep-awake":
 		err = b.cmdKeepAwake(o, user, args[1:])
+	case args[0] == "comment":
+		err = b.cmdComment(o, user, args[1:])
+	case args[0] == "emoji":
+		err = b.cmdEmoji(o, user, args[1:])
 	case args[0] == "share":
 		err = b.cmdShare(o, user, args[1:])
 	case args[0] == "unshare":
@@ -463,6 +469,8 @@ type vmJSON struct {
 	WakesAt      string  `json:"wakes_at,omitempty"` // asleep: when it wakes up for a job scheduled in it
 	Agent        string  `json:"agent,omitempty"`    // the conversation --agent started
 	Public       string  `json:"public,omitempty"`   // the address anyone reaches without logging in
+	Comment      string  `json:"comment,omitempty"`  // what it is for (ssh boxe comment)
+	Emoji        string  `json:"emoji,omitempty"`    // what marks it in the panel (ssh boxe emoji)
 	// What it uses, in ls: CPU over the last minute (100: one core), the
 	// RAM it takes on the host and the space its disk takes, in bytes.
 	CPUPercent float64 `json:"cpu_percent,omitempty"`
@@ -479,6 +487,7 @@ func (b *Box) vmJSON(v VM) vmJSON {
 	j.Expires = timeCol(v.Expires)
 	j.KeepAwake = v.KeepAwake
 	j.Egress = v.Egress
+	j.Comment, j.Emoji = v.Comment, v.Emoji
 	if v.PublicPort != 0 && b.hv.WebDomain != "" {
 		j.Public = b.webURL(v, v.PublicPort)
 	}

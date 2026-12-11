@@ -211,11 +211,15 @@ before you trust it with anything.
   the boxe release it was built from, and `ssh boxe new --image laravel`
   starts from the newest version.
 - **Panel**: `https://<domain>`, behind team login, lists your VMs and those you
-  may use (all of them for an admin) with their links and usage, charts of their CPU, RAM
+  may use (all of them for an admin) with their emoji, comment, links and usage; it filters
+  them as you type (`/` to start), shows only yours, the running, sleeping or public ones,
+  sorts them by name, age or usage and groups them by owner or state, and keeps all of
+  that in the address. It has charts of their CPU, RAM
   and disk over the last hour, 24 hours, 7 or 30 days, and shows your account: the SSH keys
   boxe lets in, how to set up SSH, and logging out everywhere. Members make
   new VMs there and copy theirs. The owner of a VM, and an admin, can read
-  its console (and follow it as it prints), restart it or delete it (typing its name); everything else is
+  its console (and follow it as it prints), set its comment and emoji, resize it, restart it
+  or delete it (typing its name), and its owner can put it to sleep; everything else is
   done over SSH. Every action shows the `ssh boxe` command that does the
   same, and the panel runs exactly that command. Admins also get a page about the host: what `/healthz`
   would complain about, CPU, RAM and disk, the team with their keys and VMs
@@ -238,6 +242,8 @@ ssh boxe resize <name> --cpu N --mem SIZE  change a VM's CPUs or RAM: it restart
 ssh boxe sleep <name>                      put a VM to sleep now
 ssh boxe wake <name>                       wake a VM up (connecting does too)
 ssh boxe keep-awake <name> on|off          never put this VM to sleep
+ssh boxe comment <name> [text]             say what a VM is for, shown in the panel (no text: none)
+ssh boxe emoji <name> [emoji]              mark a VM with an emoji in the panel (none: no emoji)
 ssh boxe share <name> [port]               a link to the VM for anyone (port 8000)
 ssh boxe unshare <name>                    make the VM's links stop working
 ssh boxe public <name> [port]              open the VM's address to anyone, no login (port 8000; an admin: anyone's)
@@ -270,7 +276,7 @@ ssh boxe known-hosts                       line for ~/.ssh/known_hosts
 ```
 
 Add `--json` to a VM command for output a program can read: `ls` and
-`images` print a list (`images prune` what it removed), `new`, `cp`, `fork`, `resize`, `ttl`, `keep-awake` and `egress` the VM, `integrations` a list,
+`images` print a list (`images prune` what it removed), `new`, `cp`, `fork`, `resize`, `ttl`, `keep-awake`, `comment`, `emoji` and `egress` the VM, `integrations` a list,
 `share` the link, `public` the address, the others the VM's name and new status, and errors
 `{"error": "..."}`.
 

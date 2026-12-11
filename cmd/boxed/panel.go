@@ -15,7 +15,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -111,17 +113,24 @@ type panelPage struct {
 	SSH     string // what members ssh to
 	Domain  string
 	VMs     []vmJSON
+	Rows    []vmRow // VMs as the list shows them
+	Mixed   bool    // the list has VMs of others: it offers to show only theirs
 	VM      vmJSON
-	Links   []panelLink       // of VM
-	Manage  bool              // they may restart and delete VM
-	CSRF    string            // the token of the session, for forms
-	Error   string            // what went wrong with the last form
-	Host    hostInfo          // for an admin
-	Usage   usage             // of VM
-	Owns    bool              // VM is theirs
-	Form    newVM             // as typed in the form of a new VM
-	Default newVM             // what a new VM is without options
-	Images  []image           // to make it from
+	Links   []panelLink // of VM
+	Manage  bool        // they may restart and delete VM
+	CSRF    string      // the token of the session, for forms
+	Error   string      // what went wrong with the last form
+	Host    hostInfo    // for an admin
+	Usage   usage       // of VM
+	Owns    bool        // VM is theirs
+	Form    newVM       // as typed in the form of a new VM
+	Default newVM       // what a new VM is without options
+	Images  []image     // to make it from
+	CPUs    []string    // to resize VM to
+	Mems    []string
+	Sleep   bool              // they may put VM to sleep (it is theirs and awake)
+	Wake    bool              // or wake it up
+	Emojis  []string          // to pick from
 	Cmds    map[string]string // the command of each action, after ssh boxe
 	Console string            // what VM printed lately
 	Keys    []string
@@ -131,6 +140,21 @@ type panelPage struct {
 }
 
 type panelLink struct{ Label, URL string }
+
+// vmRow is a VM in the list, with the addresses of its terminal and agent
+// if the member may use it.
+type vmRow struct {
+	vmJSON
+	Mine        bool
+	Term, Agent string
+	Search      string // what the filter looks in
+}
+
+// cpuChoices and memChoices are the sizes the panel offers.
+var cpuChoices, memChoices = []string{"1", "2", "4", "8"}, []string{"1G", "2G", "4G", "8G"}
+
+// emojiChoices are offered on the page of a VM; any other can be typed.
+var emojiChoices = []string{"🧪", "🚀", "🛠️", "📊", "📝", "🌐", "🤖", "🎨", "🍷", "☁️", "🔥", "🐛", "📦", "🔒", "⭐", "🧭"}
 
 // newVM is the form of a new VM; a copy has only the name.
 type newVM struct{ Name, Image, CPU, Mem string }
@@ -162,7 +186,8 @@ func copyCommand(src, name string) []string {
 	return []string{"cp", src, name}
 }
 
-var safeWord = regexp.MustCompile(`^[A-Za-z0-9._/:=@%+-]+$`)
+// safeWord needs no quotes: emoji neither (symbols, their modifiers and joiners).
+var safeWord = regexp.MustCompile(`^[A-Za-z0-9._/:=@%+\p{So}\p{Sk}\p{Mn}\x{200D}-]+$`)
 
 // cmdLine writes words as a command line, quoted as a shell wants them
 // (panel.js does the same).
@@ -302,6 +327,16 @@ func (w *Web) vmList(rw http.ResponseWriter, p panelPage) {
 	// An admin's own VMs first, then everyone else's, each by name.
 	sort.SliceStable(vms, func(i, j int) bool { return vms[i].Owner == p.User && vms[j].Owner != p.User })
 	p.VMs = vms
+	host := func(label string) string { return "https://" + label + "." + w.cfg.Domain }
+	for _, v := range vms {
+		r := vmRow{vmJSON: v, Mine: v.Owner == p.User,
+			Search: strings.ToLower(strings.Join([]string{v.Name, v.Owner, v.Image, v.Comment}, " "))}
+		if r.Mine || w.usable(v, p.User) {
+			r.Term, r.Agent = host(v.Name+"--term"), host(v.Name+"--agent")
+		}
+		p.Mixed = p.Mixed || !r.Mine
+		p.Rows = append(p.Rows, r)
+	}
 	w.render(rw, http.StatusOK, "vms", p)
 }
 
@@ -380,8 +415,42 @@ func (w *Web) vmPage(rw http.ResponseWriter, status int, p panelPage, v vmJSON, 
 	}
 	p.Manage = v.Owner == p.User || p.Admin
 	p.Cmds = map[string]string{"cp": cmdLine(copyCommand(v.Name, p.Form.Name)),
-		"restart": cmdLine([]string{"restart", v.Name}), "rm": cmdLine([]string{"rm", v.Name})}
+		"restart": cmdLine([]string{"restart", v.Name}), "rm": cmdLine([]string{"rm", v.Name}),
+		"comment": cmdLine(labelCommand("comment", v.Name, v.Comment)), "emoji": cmdLine(labelCommand("emoji", v.Name, v.Emoji)),
+		"resize": cmdLine([]string{"resize", v.Name}), "sleep": cmdLine([]string{"sleep", v.Name}), "wake": cmdLine([]string{"wake", v.Name})}
+	p.CPUs, p.Mems, p.Emojis = withChoice(cpuChoices, strconv.Itoa(v.CPUs)), withChoice(memChoices, v.Mem), emojiChoices
+	p.Sleep = p.Owns && v.State == "running"
+	p.Wake = v.State == "sleeping" && (p.Owns || w.usable(v, p.User))
 	w.render(rw, status, "vm", p)
+}
+
+// labelCommand sets the comment or the emoji of the VM name to value; none
+// clears it.
+func labelCommand(cmd, name, value string) []string {
+	if value == "" {
+		return []string{cmd, name}
+	}
+	return []string{cmd, name, value}
+}
+
+// resizeCommand gives v cpu and mem, those that change.
+func resizeCommand(v vmJSON, cpu, mem string) []string {
+	words := []string{"resize", v.Name}
+	if cpu != "" && cpu != strconv.Itoa(v.CPUs) {
+		words = append(words, "--cpu", cpu)
+	}
+	if mem != "" && mem != v.Mem {
+		words = append(words, "--mem", mem)
+	}
+	return words
+}
+
+// withChoice is choices with current among them.
+func withChoice(choices []string, current string) []string {
+	if current == "" || slices.Contains(choices, current) {
+		return choices
+	}
+	return append(slices.Clone(choices), current)
 }
 
 // consoleLines is how much of a VM's console the panel shows.
@@ -435,7 +504,7 @@ func panelAction(path string) (name, action string, ok bool) {
 	}
 	rest, ok := strings.CutPrefix(path, "/vm/")
 	name, action, _ = strings.Cut(rest, "/")
-	return name, action, ok && (action == "restart" || action == "delete" || action == "copy")
+	return name, action, ok && slices.Contains([]string{"restart", "delete", "copy", "comment", "emoji", "resize", "sleep", "wake"}, action)
 }
 
 // act runs a form of the panel: only from the panel itself, in the session
@@ -479,8 +548,35 @@ func (w *Web) act(rw http.ResponseWriter, r *http.Request, name, action string) 
 		w.vmPage(rw, http.StatusBadRequest, p, v, "")
 		return
 	}
-	cmd := map[string]string{"restart": "restart", "delete": "rm"}[action]
-	if _, err := w.run(p.User, cmdLine([]string{cmd, v.Name})+" --json"); err != nil {
+	var words []string
+	var err error
+	switch action {
+	case "comment":
+		c := strings.Join(strings.Fields(r.PostFormValue("comment")), " ")
+		if slices.ContainsFunc(strings.Fields(c), func(w string) bool { return w == "--agent" || w == "--json" }) {
+			err = fmt.Errorf("invalid comment %q", c)
+		}
+		words = labelCommand("comment", v.Name, c)
+	case "emoji":
+		e := strings.TrimSpace(r.PostFormValue("emoji"))
+		err = oneWord("emoji", e)
+		words = labelCommand("emoji", v.Name, e)
+	case "resize":
+		cpu, mem := r.PostFormValue("cpu"), r.PostFormValue("mem")
+		err = errors.Join(oneWord("CPU", cpu), oneWord("RAM", mem))
+		words = resizeCommand(v, cpu, mem)
+	default:
+		words = []string{map[string]string{"delete": "rm"}[action], v.Name}
+		if words[0] == "" {
+			words[0] = action
+		}
+	}
+	if err != nil {
+		p.Error = sentence(err)
+		w.vmPage(rw, http.StatusBadRequest, p, v, "")
+		return
+	}
+	if _, err := w.run(p.User, cmdLine(words)+" --json"); err != nil {
 		p.Error = sentence(err)
 		w.vmPage(rw, http.StatusInternalServerError, p, v, "")
 		return

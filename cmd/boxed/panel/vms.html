@@ -3,7 +3,7 @@
   <h1>{{if .Admin}}All VMs{{else}}Your VMs{{end}}</h1>
   <div class="heading-actions">
     <div class="cmd"><code><b>$</b> ssh {{.SSH}} new</code><button class="copy" data-copy="ssh {{.SSH}} new" hidden>Copy</button></div>
-    {{if .User}}<a class="button primary" href="/new">New VM</a>{{end}}
+    {{if .User}}<a class="button primary" href="/new"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New VM</a>{{end}}
   </div>
 </div>
 {{if not .User}}
@@ -17,29 +17,65 @@
   <p><code>ssh {{.SSH}} new</code></p>
 </div>
 {{else}}
+<div class="toolbar" hidden>
+  <label class="search">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="filter" type="search" placeholder="Filter VMs" aria-label="Filter VMs" aria-keyshortcuts="/" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <kbd>/</kbd>
+  </label>
+  <div class="chips" role="group" aria-label="Show">
+    <button type="button" data-show="all" aria-pressed="true">All <span></span></button>
+    {{if .Mixed}}<button type="button" data-show="mine" aria-pressed="false">Mine <span></span></button>{{end}}
+    <button type="button" data-show="running" aria-pressed="false">Running <span></span></button>
+    <button type="button" data-show="sleeping" aria-pressed="false">Sleeping <span></span></button>
+    <button type="button" data-show="public" aria-pressed="false">Public <span></span></button>
+  </div>
+  <div class="pickers">
+    <label>Sort <select id="sort">
+      <option value="name">Name</option>
+      <option value="created">Newest</option>
+      <option value="cpu">CPU</option>
+      <option value="ram">RAM</option>
+      <option value="disk">Disk</option>
+    </select></label>
+    <label>Group <select id="group"{{if .Mixed}} data-default="owner"{{end}}>
+      <option value="none">None</option>
+      <option value="state">State</option>
+      {{if .Mixed}}<option value="owner">Owner</option>{{end}}
+    </select></label>
+  </div>
+</div>
 <div class="card">
 <table class="vms">
 <thead><tr>
-  <th>Name</th>{{if .Admin}}<th>Owner</th>{{end}}<th>State</th>
+  <th class="mark"><span class="sr">Emoji</span></th><th>Name</th>{{if .Admin}}<th>Owner</th>{{end}}<th>State</th>
   <th class="num">CPU</th><th class="num">RAM</th><th class="num">Disk</th><th class="actions"><span class="sr">Open</span></th>
 </tr></thead>
 <tbody>
-{{range .VMs}}
-<tr>
-  <td><a class="name" href="/vm/{{.Name}}">{{.Name}}</a><span class="sub">{{.CPUs}} vCPU · {{.Mem}}{{if .Image}} · {{.Image}}{{end}}<span data-live="public-{{.Name}}">{{if .Public}} · <span class="public">public</span>{{end}}</span>{{if and (not $.Admin) (ne .Owner $.User)}} · {{.Owner}}'s{{end}}</span></td>
+{{range .Rows}}
+<tr data-name="{{.Name}}" data-owner="{{.Owner}}" data-created="{{.Created}}" data-search="{{.Search}}"{{if .Mine}} data-own{{end}}>
+  <td class="mark">{{if .Emoji}}<span class="emoji">{{.Emoji}}</span>{{else}}<span class="square" aria-hidden="true"></span>{{end}}</td>
+  <td class="what">
+    <a class="name" href="/vm/{{.Name}}">{{.Name}}</a><span data-live="public-{{.Name}}">{{if .Public}} <span class="badge public">public</span>{{end}}</span>
+    {{if .Comment}}<span class="comment">{{.Comment}}</span>{{end}}
+    <span class="sub">{{.CPUs}} vCPU · {{.Mem}}{{if .Image}} · {{.Image}}{{end}}{{if and (not $.Admin) (not .Mine)}} · {{.Owner}}'s{{end}}</span>
+  </td>
   {{if $.Admin}}<td class="owner">{{.Owner}}</td>{{end}}
-  <td><span class="state is-{{.State}}" data-live="state-{{.Name}}">{{.State}}</span></td>
-  <td class="num" data-label="CPU" data-live="cpu-{{.Name}}">{{pct .CPUPercent}}</td>
-  <td class="num" data-label="RAM" data-live="ram-{{.Name}}">{{size .MemUsed}}</td>
-  <td class="num" data-label="Disk" data-live="disk-{{.Name}}">{{size .DiskUsed}}</td>
+  <td data-live="state-{{.Name}}" data-v="{{.State}}"><span class="state is-{{.State}}">{{.State}}</span></td>
+  <td class="num" data-label="CPU" data-live="cpu-{{.Name}}" data-v="{{.CPUPercent}}">{{pct .CPUPercent}}</td>
+  <td class="num" data-label="RAM" data-live="ram-{{.Name}}" data-v="{{.MemUsed}}">{{size .MemUsed}}</td>
+  <td class="num" data-label="Disk" data-live="disk-{{.Name}}" data-v="{{.DiskUsed}}">{{size .DiskUsed}}</td>
   <td class="actions">
-    {{if .URL}}<a class="button small" href="{{.URL}}" target="_blank" rel="noopener">Open</a>{{end}}
-    <button class="copy small" data-copy="ssh {{.SSH}}" hidden title="Copy ssh {{.SSH}}">Copy SSH</button>
+    {{if .URL}}<a class="icon-button" href="{{.URL}}" target="_blank" rel="noopener" title="Web: {{.URL}}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg><span class="sr">Web</span></a>{{end}}
+    {{if .Term}}<a class="icon-button" href="{{.Term}}" target="_blank" rel="noopener" title="Terminal"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 7 5 5-5 5M12 17h7"/></svg><span class="sr">Terminal</span></a>{{end}}
+    {{if .Agent}}<a class="icon-button" href="{{.Agent}}" target="_blank" rel="noopener" title="Agent"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg><span class="sr">Agent</span></a>{{end}}
+    <button class="copy icon-button" data-copy="ssh {{.SSH}}" data-done="✓" hidden title="Copy ssh {{.SSH}}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11"/><path d="M5 15V4h11"/></svg><span class="sr">Copy SSH</span></button>
   </td>
 </tr>
 {{end}}
 </tbody>
 </table>
+<p class="none" hidden>No VM matches. <button type="button" class="link" data-reset>Show all</button></p>
 </div>
 <p class="hint">CPU over the last minute (100% is one core), RAM the VM takes on the host, space its disk takes.</p>
 {{end}}

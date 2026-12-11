@@ -3,14 +3,18 @@ const copyButtons = (root) => {
   for (const b of root.querySelectorAll("button.copy")) {
     b.hidden = false;
     b.addEventListener("click", async () => {
+      // An icon keeps its icon and says it with a color.
+      const icon = b.classList.contains("icon-button");
       const label = b.textContent;
+      let ok = true;
       try {
         await navigator.clipboard.writeText(b.dataset.copy);
-        b.textContent = "Copied";
       } catch {
-        b.textContent = "Copy failed";
+        ok = false;
       }
-      setTimeout(() => (b.textContent = label), 1500);
+      if (icon) b.classList.add(ok ? "copied" : "failed");
+      else b.textContent = ok ? "Copied" : "Copy failed";
+      setTimeout(() => (icon ? b.classList.remove("copied", "failed") : (b.textContent = label)), 1500);
     });
   }
 };
@@ -18,7 +22,7 @@ const copyButtons = (root) => {
 // The command of a form, as the fields change: the words of its fields
 // with data-arg (a flag, or "" for a word of its own), unless empty or at
 // their default, quoted as a shell wants them (as cmdLine in panel.go).
-const quote = (w) => (/^[A-Za-z0-9._\/:=@%+-]+$/.test(w) ? w : "'" + w.replaceAll("'", "'\\''") + "'");
+const quote = (w) => (/^[A-Za-z0-9._\/:=@%+\p{So}\p{Sk}\p{Mn}\u200D-]+$/u.test(w) ? w : "'" + w.replaceAll("'", "'\\''") + "'");
 for (const cmd of document.querySelectorAll(".cmd[data-cmd]")) {
   const form = cmd.closest("form");
   const line = cmd.querySelector("code").lastChild;
@@ -37,6 +41,141 @@ for (const cmd of document.querySelectorAll(".cmd[data-cmd]")) {
   form.addEventListener("input", update);
   form.addEventListener("change", update);
 }
+
+// Emoji to pick from: they fill the field, which updates the command.
+for (const picks of document.querySelectorAll(".emojis")) {
+  const field = picks.closest("form").querySelector("input[name=emoji]");
+  picks.hidden = false;
+  picks.addEventListener("click", (e) => {
+    const b = e.target.closest("button.pick");
+    if (!b) return;
+    field.value = b.dataset.emoji;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+// The list of VMs: a filter (/ to type in it, Escape to clear it), what to
+// show, how to sort and group. All of it in the address, so a reload or a
+// link keeps it; the rows are the server's, only reordered and hidden.
+const vmList = (() => {
+  const bar = document.querySelector(".toolbar");
+  const tbody = document.querySelector("table.vms tbody");
+  if (!bar || !tbody) return () => {};
+  bar.hidden = false;
+  const filter = bar.querySelector("#filter");
+  const sort = bar.querySelector("#sort");
+  const group = bar.querySelector("#group");
+  const chips = [...bar.querySelectorAll("[data-show]")];
+  const none = document.querySelector(".none");
+  const cols = document.querySelectorAll("table.vms thead th").length;
+  const rows = [...tbody.querySelectorAll("tr[data-name]")];
+  const defaults = { q: "", show: "all", sort: "name", group: group.dataset.default || "none" };
+  const params = new URLSearchParams(location.search);
+  const has = (select, v) => [...select.options].some((o) => o.value === v);
+  let show = chips.some((c) => c.dataset.show === params.get("show")) ? params.get("show") : defaults.show;
+  filter.value = params.get("q") || "";
+  sort.value = has(sort, params.get("sort")) ? params.get("sort") : defaults.sort;
+  group.value = has(group, params.get("group")) ? params.get("group") : defaults.group;
+
+  const live = (row, what) => row.querySelector(`[data-live^="${what}-"]`);
+  const state = (row) => live(row, "state")?.dataset.v || "";
+  const num = (row, what) => Number(live(row, what)?.dataset.v) || 0;
+  const tests = {
+    all: () => true,
+    mine: (r) => r.hasAttribute("data-own"),
+    running: (r) => state(r) === "running",
+    sleeping: (r) => state(r) === "sleeping",
+    public: (r) => !!live(r, "public")?.querySelector(".public"),
+  };
+  const byName = (a, b) => a.dataset.name.localeCompare(b.dataset.name);
+  const orders = {
+    name: byName,
+    created: (a, b) => b.dataset.created.localeCompare(a.dataset.created) || byName(a, b),
+    cpu: (a, b) => num(b, "cpu") - num(a, "cpu") || byName(a, b),
+    ram: (a, b) => num(b, "ram") - num(a, "ram") || byName(a, b),
+    disk: (a, b) => num(b, "disk") - num(a, "disk") || byName(a, b),
+  };
+  const stateOrder = ["running", "sleeping", "stopped"];
+  const groups = {
+    none: () => [""],
+    state: (r) => [state(r), stateOrder.indexOf(state(r)) < 0 ? 9 : stateOrder.indexOf(state(r))],
+    // The member's own VMs first, then everyone else's by owner.
+    owner: (r) => [r.hasAttribute("data-own") ? r.dataset.owner + " (you)" : r.dataset.owner, r.hasAttribute("data-own") ? 0 : 1],
+  };
+
+  const apply = () => {
+    const words = filter.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = (r) => words.every((w) => r.dataset.search.includes(w));
+    for (const c of chips) {
+      c.setAttribute("aria-pressed", c.dataset.show === show);
+      c.querySelector("span").textContent = rows.filter((r) => matches(r) && tests[c.dataset.show](r)).length;
+    }
+    const shown = rows.filter((r) => matches(r) && tests[show](r)).sort(orders[sort.value]);
+    const key = groups[group.value];
+    const parts = new Map();
+    for (const r of shown) {
+      const [label, rank = 0] = key(r);
+      if (!parts.has(label)) parts.set(label, { label, rank, rows: [] });
+      parts.get(label).rows.push(r);
+    }
+    const sorted = [...parts.values()].sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
+    const out = [];
+    for (const p of sorted) {
+      if (group.value !== "none") {
+        const tr = document.createElement("tr");
+        tr.className = "group";
+        const th = document.createElement("th");
+        th.colSpan = cols;
+        th.scope = "rowgroup";
+        const n = document.createElement("span");
+        n.textContent = p.rows.length;
+        th.append(p.label || "-", " ", n);
+        tr.append(th);
+        out.push(tr);
+      }
+      out.push(...p.rows);
+    }
+    tbody.replaceChildren(...out);
+    none.hidden = shown.length > 0;
+    const now = new URLSearchParams(location.search);
+    for (const [k, v] of Object.entries({ q: filter.value.trim(), show, sort: sort.value, group: group.value })) {
+      if (v === defaults[k]) now.delete(k);
+      else now.set(k, v);
+    }
+    const q = now.toString();
+    history.replaceState(null, "", location.pathname + (q ? "?" + q : ""));
+  };
+
+  filter.addEventListener("input", apply);
+  sort.addEventListener("change", apply);
+  group.addEventListener("change", apply);
+  bar.querySelector(".chips").addEventListener("click", (e) => {
+    const c = e.target.closest("[data-show]");
+    if (!c) return;
+    show = c.dataset.show;
+    apply();
+  });
+  none.querySelector("[data-reset]").addEventListener("click", () => {
+    filter.value = "";
+    show = "all";
+    apply();
+  });
+  filter.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && filter.value) {
+      filter.value = "";
+      apply();
+    } else if (e.key === "Escape") filter.blur();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.target.closest?.("input, select, textarea, [contenteditable]")) return;
+    e.preventDefault();
+    filter.focus();
+    filter.select();
+  });
+  apply();
+  return apply;
+})();
 
 // Charts: a hairline and the value at the pointer, at the same time in
 // every chart of the group; arrow keys move it too.
@@ -153,6 +292,7 @@ const refresh = async () => {
     const old = document.querySelector(`[data-live="${CSS.escape(now.dataset.live)}"]`);
     if (old && !busy(old)) swap(old, document.importNode(now, true));
   }
+  vmList(); // states and usage changed: filter and sort again
   return true;
 };
 

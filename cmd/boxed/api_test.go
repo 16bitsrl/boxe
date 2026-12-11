@@ -307,8 +307,9 @@ func TestAdminManagesOthersVMs(t *testing.T) {
 func TestPromptKnowsNewCommands(t *testing.T) {
 	c := newCLI(t, "alice")
 	for _, cmd := range []string{"exec", "token", "computer"} {
-		if line, _, ok := c.box.complete("alice", cmd[:3], 3); !ok || line != cmd+" " {
-			t.Errorf("%s: %q %v", cmd[:3], line, ok)
+		// Four letters: com is also comment.
+		if line, _, ok := c.box.complete("alice", cmd[:4], 4); !ok || line != cmd+" " {
+			t.Errorf("%s: %q %v", cmd[:4], line, ok)
 		}
 	}
 	if h := c.must("alice", "help"); !strings.Contains(h, "exec <name> <command>") || !strings.Contains(h, "token new") ||

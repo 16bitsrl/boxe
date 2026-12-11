@@ -112,7 +112,7 @@
 
     <article class="tile t-panel c-white">
       <code class="frag" data-ui aria-hidden="true">1h 24h 7d</code>
-      <div class="cap"><h3>A panel that keeps up</h3><p>Your VMs with their CPU, RAM and disk, live, charted down to the last hour. Every button shows the <code>ssh boxe</code> command it runs.</p></div>
+      <div class="cap"><h3>A panel that keeps up</h3><p>Your VMs with their CPU, RAM and disk, live, charted down to the last hour. Filter with <kbd>/</kbd>, sort, group, mark each VM with an emoji and a note. Every button shows the <code>ssh boxe</code> command it runs.</p></div>
     </article>
 
     <article class="tile t-computer c-red">
@@ -263,6 +263,8 @@ ssh boxe known-hosts &gt;&gt; ~/.ssh/known_hosts</code></pre>
         <tr class="gap"><th scope="row"><code>sleep &lt;name&gt;</code></th><td>Put a VM to sleep now (if the host has sleep on)</td></tr>
         <tr><th scope="row"><code>wake &lt;name&gt;</code></th><td>Wake a VM up (connecting does too)</td></tr>
         <tr><th scope="row"><code>keep-awake &lt;name&gt; on|off</code></th><td>Never put this VM to sleep</td></tr>
+        <tr class="gap"><th scope="row"><code>comment &lt;name&gt; [text]</code></th><td>Say what a VM is for, shown in the panel</td></tr>
+        <tr><th scope="row"><code>emoji &lt;name&gt; [emoji]</code></th><td>Mark a VM with an emoji in the panel</td></tr>
         <tr class="gap"><th scope="row"><code>computer &lt;name&gt; &lt;action&gt;</code></th><td>Drive the VM's desktop: <code>screenshot</code>, <code>left_click X Y</code>, <code>type</code>, <code>key</code></td></tr>
         <tr class="gap"><th scope="row"><code>share &lt;name&gt; [port]</code></th><td>A link to the VM for anyone (port 8000)</td></tr>
         <tr><th scope="row"><code>unshare &lt;name&gt;</code></th><td>Make the VM's links stop working</td></tr>

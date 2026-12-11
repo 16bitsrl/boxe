@@ -2,9 +2,12 @@
 <nav class="crumbs"><a href="/">{{if .Admin}}All VMs{{else}}Your VMs{{end}}</a> <span>/</span> {{.VM.Name}}</nav>
 <div class="card detail" data-poll="10">
   <div class="title">
+    {{if .VM.Emoji}}<span class="emoji">{{.VM.Emoji}}</span>{{end}}
     <h1>{{.VM.Name}}</h1>
     <span class="state is-{{.VM.State}}" data-live="state">{{.VM.State}}</span>
+    <span data-live="public-badge">{{if .VM.Public}}<span class="badge public">public</span>{{end}}</span>
   </div>
+  {{if .VM.Comment}}<p class="comment">{{.VM.Comment}}</p>{{end}}
   <div class="cmd"><code><b>$</b> ssh {{.VM.SSH}}</code><button class="copy" data-copy="ssh {{.VM.SSH}}" hidden>Copy</button></div>
   <div class="links">
     {{range .Links}}<a class="button" href="{{.URL}}" target="_blank" rel="noopener">{{.Label}}</a>{{end}}
@@ -66,6 +69,27 @@
   {{if .Manage}}
   <h2>Manage</h2>
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  <form class="manage" method="post" action="/vm/{{.VM.Name}}/comment">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <p><b>Comment</b> What the VM is for, shown in the list.</p>
+    <label class="wide"><span class="sr">Comment</span><input name="comment" data-arg="" value="{{.VM.Comment}}" placeholder="Demo for the sales team" autocomplete="off" maxlength="120"></label>
+    <button>Save</button>
+    <div class="said">
+      <span>The same as</span>
+      <div class="cmd" data-cmd="ssh {{.SSH}} comment {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.comment}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.comment}}" hidden title="Copy the command">Copy</button></div>
+    </div>
+  </form>
+  <form class="manage" method="post" action="/vm/{{.VM.Name}}/emoji">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <p><b>Emoji</b> Marks the VM in the list.</p>
+    <label><span class="sr">Emoji</span><input class="emoji-field" name="emoji" data-arg="" value="{{.VM.Emoji}}" placeholder="none" autocomplete="off" maxlength="32"></label>
+    <button>Save</button>
+    <div class="emojis" hidden>{{range .Emojis}}<button type="button" class="pick" data-emoji="{{.}}" title="Use {{.}}">{{.}}</button>{{end}}</div>
+    <div class="said">
+      <span>The same as</span>
+      <div class="cmd" data-cmd="ssh {{.SSH}} emoji {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.emoji}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.emoji}}" hidden title="Copy the command">Copy</button></div>
+    </div>
+  </form>
   {{if .Owns}}
   <form class="manage" method="post" action="/vm/{{.VM.Name}}/copy">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -75,6 +99,38 @@
     <div class="said">
       <span>The same as</span>
       <div class="cmd" data-cmd="ssh {{.SSH}} cp {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.cp}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.cp}}" hidden title="Copy the command">Copy</button></div>
+    </div>
+  </form>
+  {{end}}
+  <form class="manage" method="post" action="/vm/{{.VM.Name}}/resize">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <p><b>Resize</b> Other CPUs or RAM: the VM restarts, its disk stays.</p>
+    <label>CPU <select name="cpu" data-arg="--cpu" data-default="{{.VM.CPUs}}">{{range .CPUs}}<option value="{{.}}"{{if eq . (print $.VM.CPUs)}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+    <label>RAM <select name="mem" data-arg="--mem" data-default="{{.VM.Mem}}">{{range .Mems}}<option value="{{.}}"{{if eq . $.VM.Mem}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+    <button>Resize</button>
+    <div class="said">
+      <span>The same as</span>
+      <div class="cmd" data-cmd="ssh {{.SSH}} resize {{.VM.Name}}"><code><b>$</b> ssh {{.SSH}} {{.Cmds.resize}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.resize}}" hidden title="Copy the command">Copy</button></div>
+    </div>
+  </form>
+  {{if .Sleep}}
+  <form class="manage" method="post" action="/vm/{{.VM.Name}}/sleep">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <p><b>Sleep</b> Puts the VM to sleep now, with its memory: it wakes up when someone connects.</p>
+    <button>Sleep</button>
+    <div class="said">
+      <span>The same as</span>
+      <div class="cmd"><code><b>$</b> ssh {{.SSH}} {{.Cmds.sleep}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.sleep}}" hidden title="Copy the command">Copy</button></div>
+    </div>
+  </form>
+  {{else if .Wake}}
+  <form class="manage" method="post" action="/vm/{{.VM.Name}}/wake">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <p><b>Wake</b> Wakes the VM up now, where it left off.</p>
+    <button>Wake</button>
+    <div class="said">
+      <span>The same as</span>
+      <div class="cmd"><code><b>$</b> ssh {{.SSH}} {{.Cmds.wake}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.wake}}" hidden title="Copy the command">Copy</button></div>
     </div>
   </form>
   {{end}}
