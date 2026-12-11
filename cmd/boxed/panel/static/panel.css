@@ -73,7 +73,7 @@ button.primary, .button.primary { background: var(--ink); color: var(--paper); }
 button.primary:hover, .button.primary:hover { background: #3a3331; }
 .heading-actions { display: flex; align-items: stretch; flex-wrap: wrap; gap: 10px; }
 .heading-actions .cmd { margin: 0; }
-.heading-actions .button { display: flex; align-items: center; padding: 0 14px; font-size: 14px; }
+.heading-actions .button { display: flex; align-items: center; min-height: 36px; padding: 0 14px; font-size: 14px; }
 .follow { display: flex; align-items: center; gap: 6px; padding: 8px 0; font-weight: 600; font-size: 14px; cursor: pointer; }
 .follow[hidden] { display: none; }
 .follow input { margin: 0; accent-color: var(--red); }
@@ -161,9 +161,11 @@ table.vms { width: 100%; border-collapse: collapse; }
 .detail .title { display: flex; align-items: baseline; gap: 14px; margin-bottom: 14px; }
 .detail .title .emoji { font-size: 30px; line-height: 1; align-self: center; }
 .detail .title .badge { margin-left: 0; }
-.detail > .comment { margin: -6px 0 14px; font-size: 16px; }
+.detail .intro > .comment { margin: -6px 0 14px; font-size: 16px; }
 .detail .title h1 { margin: 0; font-family: var(--mono); font-stretch: normal; font-size: 30px; font-weight: 700; letter-spacing: 0; }
-.links { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 6px; }
+.detail .head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 24px; margin-bottom: 14px; }
+.detail .intro .cmd { margin-bottom: 0; }
+.links { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .cols { display: grid; grid-template-columns: 3fr 2fr; gap: 0 40px; }
 .facts { display: grid; grid-template-columns: max-content 1fr; align-content: start; align-items: baseline; gap: 6px 18px; margin: 16px 0 0; }
 .facts dt { color: var(--muted); font-size: 14px; }
@@ -222,10 +224,38 @@ pre.console:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; 
 .keys { list-style: none; padding: 0; margin: 10px 0 0; }
 .keys li { padding: 6px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
 
+.integrations { display: grid; gap: 16px; }
+.integration .ig-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.integration h2 { margin: 0; font: 700 22px var(--mono); font-stretch: normal; }
+.badge.kind { margin-left: 0; border: 1px solid var(--rule); background: var(--paper); text-transform: none; letter-spacing: 0; font-weight: 400; }
+.integration .facts { margin: 14px 0 12px; }
+.integration .manage, .integration .manage:first-of-type { border-top: 1px solid var(--rule); padding-top: 12px; }
+.integration .manage:last-child { padding-bottom: 0; }
+.vm-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.vm-chips form { margin: 0; }
+.chip { display: inline-flex; align-items: stretch; border: 1px solid var(--ink); background: var(--card); font: 13px/24px var(--mono); padding-left: 8px; }
+.chip-x { margin-left: 8px; padding: 0 8px; border: 0; border-left: 1px solid var(--ink); background: none; font: 15px/24px var(--mono); }
+.chip-x:hover { background: var(--red); color: #fff; }
+.on { color: var(--green); font-weight: 600; }
+.off { color: var(--muted); }
+.use { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 10px; color: var(--muted); font-size: 13px; }
+.use .cmd { margin: 0; }
+.add-integration [hidden] { display: none; }
+.field label.check { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-weight: 400; }
+.field label.check input { display: inline; width: auto; height: auto; margin: 0; accent-color: var(--red); }
+.cmd.small-cmd { margin: 0; }
+.cmd.small-cmd code { font-size: 12px; padding: 4px 8px; white-space: nowrap; }
+.cmd.small-cmd .copy { padding: 4px 8px; font-size: 12px; }
+.models td code { font-size: 12px; overflow-wrap: anywhere; }
+.card h3 { font-size: 15px; margin: 24px 0 8px; }
+.manage.attach .on, .manage.attach .off { font-size: 14px; }
+
 @media (max-width: 720px) {
   h1 { font-size: 32px; }
-  .top nav { gap: 14px; }
+  .top nav { gap: 12px; font-size: 13px; }
+  .top nav a, .top nav button { white-space: nowrap; }
   .cols { grid-template-columns: 1fr; }
+  .links { justify-content: flex-start; }
   .charts { grid-template-columns: 1fr; }
   table.vms, .vms tbody, .vms tr, .vms td { display: block; }
   .vms thead { display: none; }
@@ -245,6 +275,9 @@ pre.console:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; 
   /* The team has more columns than a VM: they wrap. */
   .team tr { display: flex; flex-wrap: wrap; align-items: baseline; }
   .team td.owner { flex-basis: 100%; }
+  .models tr, .usage tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+  .models td:first-child, .usage td:first-child { flex-basis: 100%; }
+  .models td.actions { flex-basis: 100%; }
   /* Two lists of facts side by side become one: the same column of names. */
   .cols > .facts { grid-template-columns: 6.5em 1fr; }
   /* "Type <name> to confirm" on a line, the field under it. */

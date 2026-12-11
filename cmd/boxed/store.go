@@ -175,6 +175,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	db.Exec("ALTER TABLE vms ADD COLUMN uid TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE vms ADD COLUMN comment TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE vms ADD COLUMN emoji TEXT NOT NULL DEFAULT ''")
+	db.Exec("ALTER TABLE integrations ADD COLUMN all_vms INTEGER NOT NULL DEFAULT 0")
 	if _, err := db.Exec("UPDATE vms SET uid = lower(hex(randomblob(16))) WHERE uid = ''"); err != nil {
 		return nil, err
 	}
@@ -658,16 +659,17 @@ type Integration struct {
 	HeaderName  string // kindHTTP: the header added, e.g. Authorization; empty: none
 	Secret      string // the header's value, or the GitHub token
 	ReadOnly    bool   // kindGitHub: fetch, no push, only GET and HEAD to the API
+	All         bool   // attached to every VM of its owner, those made later too
 	Created     time.Time
 	VMs         []string // attached to, in List only
 }
 
-const integrationCols = "owner, name, kind, target, header_name, secret, read_only, created_at"
+const integrationCols = "owner, name, kind, target, header_name, secret, read_only, created_at, all_vms"
 
 func scanIntegration(row interface{ Scan(...any) error }) (Integration, error) {
 	var ig Integration
 	var created string
-	err := row.Scan(&ig.Owner, &ig.Name, &ig.Kind, &ig.Target, &ig.HeaderName, &ig.Secret, &ig.ReadOnly, &created)
+	err := row.Scan(&ig.Owner, &ig.Name, &ig.Kind, &ig.Target, &ig.HeaderName, &ig.Secret, &ig.ReadOnly, &created, &ig.All)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ig, errNotFound
 	}
@@ -676,8 +678,8 @@ func scanIntegration(row interface{ Scan(...any) error }) (Integration, error) {
 }
 
 func (s *Store) AddIntegration(ig Integration) error {
-	_, err := s.db.Exec("INSERT INTO integrations ("+integrationCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		ig.Owner, ig.Name, ig.Kind, ig.Target, ig.HeaderName, ig.Secret, ig.ReadOnly, timeCol(time.Now()))
+	_, err := s.db.Exec("INSERT INTO integrations ("+integrationCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		ig.Owner, ig.Name, ig.Kind, ig.Target, ig.HeaderName, ig.Secret, ig.ReadOnly, timeCol(time.Now()), ig.All)
 	return err
 }
 
@@ -762,12 +764,18 @@ func (s *Store) CopyAttachments(from, to VM) error {
 	return err
 }
 
+// SetAllVMs attaches the integration to every VM of its owner, or no longer.
+func (s *Store) SetAllVMs(owner, name string, all bool) error {
+	_, err := s.db.Exec("UPDATE integrations SET all_vms = ? WHERE owner = ? AND name = ?", all, owner, name)
+	return err
+}
+
 // Attached is the integration v reaches at <name>.int.<suffix>: the one of
-// its owner named name and attached to it; for "github", also the GitHub
-// integration attached to it, whatever its name.
+// its owner named name and attached to it, or to all their VMs; for
+// "github", also the GitHub integration attached to it, whatever its name.
 func (s *Store) Attached(v VM, name string) (Integration, error) {
-	return scanIntegration(s.db.QueryRow(`SELECT i.owner, i.name, i.kind, i.target, i.header_name, i.secret, i.read_only, i.created_at
-		FROM integrations i JOIN attachments a ON a.owner = i.owner AND a.integration = i.name
-		WHERE a.vm = ? AND i.owner = ? AND (i.name = ? OR (? = 'github' AND i.kind = 'github'))
-		ORDER BY i.name = ? DESC LIMIT 1`, v.Name, v.Owner, name, name, name))
+	return scanIntegration(s.db.QueryRow(`SELECT `+integrationCols+` FROM integrations i
+		WHERE i.owner = ? AND (i.name = ? OR (? = 'github' AND i.kind = 'github'))
+		AND (i.all_vms OR EXISTS (SELECT 1 FROM attachments a WHERE a.owner = i.owner AND a.integration = i.name AND a.vm = ?))
+		ORDER BY i.name = ? DESC LIMIT 1`, v.Owner, name, name, v.Name, name))
 }

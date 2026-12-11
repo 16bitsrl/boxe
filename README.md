@@ -187,7 +187,8 @@ before you trust it with anything.
   (`ssh boxe "integrations add http stripe --target https://api.stripe.com
   --header 'Authorization: Bearer ...'"`, the whole command in quotes so
   the header reaches boxe in one piece, or `-` instead of a value to read
-  it from stdin) and attaches it to their VMs; in those VMs
+  it from stdin) and attaches it to their VMs (`integrations attach stripe
+  all`: every VM of theirs, those made later too); in those VMs
   `curl http://stripe.int.boxe/v1/customers` goes through `boxed`, which
   adds the header on the way out. `boxed` knows the VM by its address and
   answers 403 to any VM the integration is not attached to. A `github`
@@ -219,8 +220,12 @@ before you trust it with anything.
   boxe lets in, how to set up SSH, and logging out everywhere. Members make
   new VMs there and copy theirs. The owner of a VM, and an admin, can read
   its console (and follow it as it prints), set its comment and emoji, resize it, restart it
-  or delete it (typing its name), and its owner can put it to sleep; everything else is
-  done over SSH. Every action shows the `ssh boxe` command that does the
+  or delete it (typing its name), and its owner can put it to sleep and attach their
+  integrations to it. The Integrations page lists a member's integrations (never their
+  secrets) with what to type in a VM to use each, adds them (an HTTP API, a Slack,
+  Discord or Basecamp webhook, Stripe, Resend, GitLab or GitHub), attaches them to one
+  VM or to all, and deletes them; it also shows their model keys and subscriptions and
+  what their VMs used in the last 30 days. Everything else is done over SSH. Every action shows the `ssh boxe` command that does the
   same, and the panel runs exactly that command. Admins also get a page about the host: what `/healthz`
   would complain about, CPU, RAM and disk, the team with their keys and VMs
   (and since when GitHub fails to give a member's keys, if it does), and the
@@ -256,7 +261,7 @@ ssh boxe integrations                      your integrations: API secrets your V
 ssh boxe integrations add http <name> --target <url> [--header 'Name: value']
 ssh boxe integrations add github <name> --token <token> [--read-only]
 ssh boxe integrations rm <name>
-ssh boxe integrations attach|detach <name> <vm>
+ssh boxe integrations attach|detach <name> <vm|all>
 ssh boxe images                            images to start a VM from
 ssh boxe images prune                      an admin: delete now the old images no VM uses
 ssh boxe images update                     an admin: download now a newer official image, if any
@@ -452,7 +457,10 @@ $ curl -X POST https://boxe.example.com/exec -H "Authorization: Bearer boxe_..."
   the backups (`boxe-backup.sh` saves the database). VMs never see them:
   they only reach targets on public addresses, never the host, the LAN or
   the tailnet. A target without a header, like a Slack webhook, is itself
-  the secret: `ssh boxe integrations` shows only its host.
+  the secret: `ssh boxe integrations` shows only its host. The panel adds
+  an integration by running the same command with `-` for the secret and
+  giving the secret as the answer it asks for, so the secret is on no
+  command line, page or log line.
 - **Egress `integrations` is enforced on the network**: the VM's tap may
   send only to the gateway (DNS and integrations). Every DNS query of any VM
   goes to `boxed`, whichever server it asked.

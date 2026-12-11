@@ -41,13 +41,14 @@ type integrationJSON struct {
 	Target   string   `json:"target"`
 	Header   string   `json:"header,omitempty"` // the name of the header added
 	ReadOnly bool     `json:"read_only,omitempty"`
-	URL      string   `json:"url"` // what VMs call
+	URL      string   `json:"url"`           // what VMs call
+	All      bool     `json:"all,omitempty"` // attached to all the owner's VMs, those made later too
 	VMs      []string `json:"vms"`
 }
 
 func (b *Box) integrationJSON(ig Integration) integrationJSON {
 	j := integrationJSON{Name: ig.Name, Kind: ig.Kind, Target: shownTarget(ig), Header: ig.HeaderName, ReadOnly: ig.ReadOnly,
-		URL: "http://" + ig.Name + ".int." + b.hv.SSHSuffix + "/", VMs: ig.VMs}
+		URL: "http://" + ig.Name + ".int." + b.hv.SSHSuffix + "/", All: ig.All, VMs: ig.VMs}
 	if ig.Kind == kindGitHub {
 		j.URL = "http://github.int." + b.hv.SSHSuffix + "/"
 	}
@@ -74,7 +75,7 @@ func shownTarget(ig Integration) string {
 }
 
 func (b *Box) cmdIntegrations(o output, secret func(prompt string) (string, error), user string, args []string) error {
-	usage := fmt.Errorf("usage: ssh %[1]s integrations [add http <name> --target <url> [--header 'Name: value'] | add github <name> --token <token> [--read-only] | rm <name> | attach <name> <vm> | detach <name> <vm>]", b.name)
+	usage := fmt.Errorf("usage: ssh %[1]s integrations [add http <name> --target <url> [--header 'Name: value'] | add github <name> --token <token> [--read-only] | rm <name> | attach <name> <vm|all> | detach <name> <vm|all>]", b.name)
 	if len(args) == 0 || (len(args) == 1 && args[0] == "ls") {
 		return b.listIntegrations(o, user)
 	}
@@ -93,6 +94,8 @@ func (b *Box) cmdIntegrations(o output, secret func(prompt string) (string, erro
 		log.Printf("%s: removed integration %s", user, args[1])
 		o.print(done{args[1], "deleted"}, args[1]+" deleted\n")
 		return nil
+	case (args[0] == "attach" || args[0] == "detach") && len(args) == 3 && args[2] == "all":
+		return b.attachAll(o, user, args[1], args[0] == "attach")
 	case (args[0] == "attach" || args[0] == "detach") && len(args) == 3:
 		return b.attach(o, user, args[1], strings.TrimPrefix(args[2], "vm:"), args[0] == "attach")
 	}
@@ -137,7 +140,10 @@ func (b *Box) listIntegrations(o output, user string) error {
 			auth = j.Header
 		}
 		vms := strings.Join(j.VMs, ", ")
-		if vms == "" {
+		switch {
+		case j.All:
+			vms = "all VMs"
+		case vms == "":
 			vms = "-"
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", j.Name, j.Kind, j.Target, auth, vms, j.URL)
@@ -269,6 +275,9 @@ func (b *Box) attach(o output, user, name, vm string, on bool) error {
 		return err
 	}
 	if !on {
+		if ig.All {
+			return fmt.Errorf("%s is attached to all your VMs: ssh %s integrations detach %s all, then attach it to the VMs that need it", name, b.name, name)
+		}
 		if err := b.store.Detach(v, name); err != nil {
 			return err
 		}
@@ -287,6 +296,45 @@ func (b *Box) attach(o output, user, name, vm string, on bool) error {
 	}
 	log.Printf("%s: attached %s to %s", user, name, v.Name)
 	o.print(done{v.Name, "attached"}, fmt.Sprintf("%s reaches %s at %s\n", v.Name, name, b.integrationJSON(ig).URL))
+	return nil
+}
+
+// attachAll gives the integration name to all the member's VMs, or no longer.
+func (b *Box) attachAll(o output, user, name string, on bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ig, err := b.ownIntegration(user, name)
+	if err != nil {
+		return err
+	}
+	if on && ig.Kind == kindGitHub {
+		list, err := b.store.Integrations(user)
+		if err != nil {
+			return err
+		}
+		for _, other := range list {
+			if other.Kind == kindGitHub && other.Name != name && (other.All || len(other.VMs) > 0) {
+				return fmt.Errorf("your VMs already have the GitHub integration %s: detach it first (ssh %s integrations detach %s <vm|all>)", other.Name, b.name, other.Name)
+			}
+		}
+	}
+	if err := b.store.SetAllVMs(user, name, on); err != nil {
+		return err
+	}
+	ig.All = on
+	if ig.VMs, err = b.store.strings("SELECT vm FROM attachments WHERE owner = ? AND integration = ? ORDER BY vm", user, name); err != nil {
+		return err
+	}
+	text := fmt.Sprintf("All your VMs reach %s at %s, also those you make later\n", name, b.integrationJSON(ig).URL)
+	if !on {
+		text = fmt.Sprintf("%s is no longer for all your VMs", name)
+		if len(ig.VMs) > 0 {
+			text += ", only for " + strings.Join(ig.VMs, ", ")
+		}
+		text += "\n"
+	}
+	log.Printf("%s: %s %s for all VMs", user, map[bool]string{true: "attached", false: "detached"}[on], name)
+	o.print(b.integrationJSON(ig), text)
 	return nil
 }
 

@@ -112,7 +112,7 @@
 
     <article class="tile t-panel c-white">
       <code class="frag" data-ui aria-hidden="true">1h 24h 7d</code>
-      <div class="cap"><h3>A panel that keeps up</h3><p>Your VMs with their CPU, RAM and disk, live, charted down to the last hour. Filter with <kbd>/</kbd>, sort, group, mark each VM with an emoji and a note. Every button shows the <code>ssh boxe</code> command it runs.</p></div>
+      <div class="cap"><h3>A panel that keeps up</h3><p>Your VMs with their CPU, RAM and disk, live, charted down to the last hour. Filter with <kbd>/</kbd>, sort, group, mark each VM with an emoji and a note. Add the API keys and webhooks your VMs call without seeing them. Every button shows the <code>ssh boxe</code> command it runs.</p></div>
     </article>
 
     <article class="tile t-computer c-red">
@@ -270,6 +270,8 @@ ssh boxe known-hosts &gt;&gt; ~/.ssh/known_hosts</code></pre>
         <tr><th scope="row"><code>unshare &lt;name&gt;</code></th><td>Make the VM's links stop working</td></tr>
         <tr><th scope="row"><code>public &lt;name&gt; [port]</code></th><td>Open the VM's address to anyone, no login (port 8000)</td></tr>
         <tr><th scope="row"><code>private &lt;name&gt;</code></th><td>Make the VM's address need a login again</td></tr>
+        <tr class="gap"><th scope="row"><code>integrations add http &lt;name&gt; --target &lt;url&gt; --header -</code></th><td>An API key or webhook your VMs use without seeing it</td></tr>
+        <tr><th scope="row"><code>integrations attach &lt;name&gt; &lt;vm|all&gt;</code></th><td>Let one VM, or all of yours, call it</td></tr>
       </tbody>
     </table>
   </div>

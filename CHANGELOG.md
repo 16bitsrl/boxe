@@ -4,6 +4,22 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.10.0 (2026-12-11)
+
+- **The panel has an Integrations page.** It lists your integrations
+  without their secrets, with what to type in a VM to use each, and adds
+  them: any HTTP API, a Slack, Discord or Basecamp webhook, Stripe, Resend,
+  GitLab or GitHub, with the URL and header filled in for the known ones.
+  The secret goes to boxe as the answer to the command's question (`-` as
+  its value), so it is on no command line, page or log line.
+- **`ssh boxe integrations attach <name> all`** gives an integration to
+  every VM of yours, those you make later too; `detach <name> all` undoes
+  it. `integrations --json` has `"all": true` for them. A VM still has at
+  most one GitHub integration.
+- The page of a VM attaches your integrations to it and detaches them.
+- The Integrations page shows your model keys and subscriptions (never
+  the keys themselves) and what your VMs used in the last 30 days.
+
 ## v0.9.0 (2026-12-11)
 
 - **The panel's list of VMs filters, sorts and groups.** Type to filter

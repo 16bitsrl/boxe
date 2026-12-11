@@ -50,13 +50,16 @@ type Web struct {
 	keysOf   func(user string) string             // authorized_keys lines
 	sshName  string                               // what members ssh to
 	// run is a command line as user, as typed after `ssh boxe`: the
-	// panel changes VMs only with the commands it shows.
-	run     func(user, line string) ([]byte, error)
-	host    func() hostInfo // for admins
-	samples func(vm string, since time.Time) ([]Sample, error)
-	images  func() ([]image, error)
-	console func(vm string) (string, error) // what it printed lately
-	api     http.Handler                    // POST /exec (api.go); nil: no API
+	// panel changes VMs only with the commands it shows. answers are
+	// what the command asks for, in turn: the secrets it reads from stdin.
+	run  func(user, line string, answers ...string) ([]byte, error)
+	host func() hostInfo // for admins
+	// integrations are a member's, as integrations --json shows them.
+	integrations func(user string) ([]integrationJSON, error)
+	samples      func(vm string, since time.Time) ([]Sample, error)
+	images       func() ([]image, error)
+	console      func(vm string) (string, error) // what it printed lately
+	api          http.Handler                    // POST /exec (api.go); nil: no API
 	// shell opens a pty in v attached to its scroll session (term.go);
 	// nil: no web terminal.
 	shell func(ctx context.Context, v VM, session string, cols, rows int) (vmTerm, error)

@@ -1,6 +1,8 @@
 {{define "content"}}
 <nav class="crumbs"><a href="/">{{if .Admin}}All VMs{{else}}Your VMs{{end}}</a> <span>/</span> {{.VM.Name}}</nav>
 <div class="card detail" data-poll="10">
+  <div class="head">
+  <div class="intro">
   <div class="title">
     {{if .VM.Emoji}}<span class="emoji">{{.VM.Emoji}}</span>{{end}}
     <h1>{{.VM.Name}}</h1>
@@ -9,9 +11,11 @@
   </div>
   {{if .VM.Comment}}<p class="comment">{{.VM.Comment}}</p>{{end}}
   <div class="cmd"><code><b>$</b> ssh {{.VM.SSH}}</code><button class="copy" data-copy="ssh {{.VM.SSH}}" hidden>Copy</button></div>
+  </div>
   <div class="links">
     {{range .Links}}<a class="button" href="{{.URL}}" target="_blank" rel="noopener">{{.Label}}</a>{{end}}
     {{if .Manage}}<a class="button" href="/vm/{{.VM.Name}}/console">Console</a>{{end}}
+  </div>
   </div>
   <div class="cols">
     <dl class="facts">
@@ -66,6 +70,28 @@
   Ports 3000 to 9999 are <code>https://{{.VM.Name}}--3000.{{.Domain}}</code> and so on.</p>
   {{if .Manage}}<p>{{if .Owns}}To show a port to someone outside the team: <code>ssh {{.SSH}} share {{.VM.Name}}</code>.
   {{end}}To open it to anyone: <code>ssh {{.SSH}} public {{.VM.Name}}</code>.</p>{{end}}
+  {{if .Owns}}
+  <h2 id="integrations">Integrations</h2>
+  {{if .VMIntegrations}}
+  <p>The APIs this VM may call without seeing their keys. <a href="/integrations">All your integrations</a></p>
+  {{range .VMIntegrations}}
+  <form class="manage attach" method="post" action="/vm/{{$.VM.Name}}/{{if .Attached}}detach{{else}}attach{{end}}">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="integration" value="{{.Name}}">
+    <p><b>{{.Name}}</b> <span class="muted">{{.Label}}</span></p>
+    {{if .All}}<span class="on">All your VMs</span>
+    {{else if .Attached}}<span class="on">Attached</span> <button>Detach</button>
+    {{else}}<span class="off">Not attached</span> <button>Attach</button>{{end}}
+    {{if not .All}}<div class="said">
+      <span>The same as</span>
+      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmd}}</code><button class="copy" data-copy="ssh {{$.SSH}} {{.Cmd}}" hidden title="Copy the command">Copy</button></div>
+    </div>{{end}}
+  </form>
+  {{end}}
+  {{else}}
+  <p>VMs call APIs and webhooks through integrations, without seeing their keys. <a href="/integrations">Add one</a>.</p>
+  {{end}}
+  {{end}}
   {{if .Manage}}
   <h2>Manage</h2>
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}

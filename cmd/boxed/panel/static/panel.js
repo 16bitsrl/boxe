@@ -25,6 +25,7 @@ const copyButtons = (root) => {
 const quote = (w) => (/^[A-Za-z0-9._\/:=@%+\p{So}\p{Sk}\p{Mn}\u200D-]+$/u.test(w) ? w : "'" + w.replaceAll("'", "'\\''") + "'");
 for (const cmd of document.querySelectorAll(".cmd[data-cmd]")) {
   const form = cmd.closest("form");
+  if (form.matches(".add-integration")) continue; // its own, below
   const line = cmd.querySelector("code").lastChild;
   const copy = cmd.querySelector(".copy");
   const update = () => {
@@ -40,6 +41,71 @@ for (const cmd of document.querySelectorAll(".cmd[data-cmd]")) {
   };
   form.addEventListener("input", update);
   form.addEventListener("change", update);
+}
+
+// The form of a new integration: the service picked fills in what it can
+// and shows only the fields it needs. Its secrets are "-" in the command,
+// which asks for them (as addCommand in panel_integrations.go).
+const addIntegration = document.querySelector("form.add-integration");
+if (addIntegration) {
+  const form = addIntegration;
+  const $ = (s) => form.querySelector(s);
+  const preset = $("#preset"), name = $("#ig-name"), target = $("#target"), header = $("#header");
+  const secret = $("#secret"), token = $("#token"), readOnly = $("[name=read_only]");
+  const cmd = $(".cmd[data-cmd]"), line = cmd.querySelector("code").lastChild, copy = cmd.querySelector(".copy");
+  let last = preset.selectedOptions[0];
+  const show = (what, on) => {
+    for (const el of form.querySelectorAll(`[data-for="${what}"]`)) {
+      el.hidden = !on;
+      for (const f of el.querySelectorAll("input")) f.disabled = !on;
+    }
+  };
+  const update = () => {
+    const d = preset.selectedOptions[0].dataset;
+    const words = [cmd.dataset.cmd, d.kind, quote(name.value.trim() || "NAME")];
+    if (d.kind === "github") {
+      words.push("--token", "-");
+      if (readOnly.checked) words.push("--read-only");
+    } else if (d.header || header.value.trim() || secret.value.trim()) {
+      words.push("--target", quote(target.value.trim() || d.target || "URL"), "--header", "-");
+    } else {
+      words.push("--target", "-");
+    }
+    line.textContent = " " + words.join(" ");
+    copy.dataset.copy = words.join(" ");
+  };
+  const pick = (changed) => {
+    const o = preset.selectedOptions[0], d = o.dataset;
+    if (changed) {
+      // What the last service filled in gives way; what was typed stays,
+      // but not a webhook's URL, its secret, which other services would show.
+      if (!target.value || target.value === last.dataset.target || last.dataset.webhook) target.value = d.target;
+      if (!header.value || header.value === last.dataset.header) header.value = d.header;
+      if (!name.value || name.value === last.value) name.value = o.value === "http" ? "" : o.value;
+      last = o;
+    }
+    target.placeholder = d.targetHint || "https://api.example.com/v1";
+    secret.placeholder = token.placeholder = d.secretHint;
+    $(".preset-help").textContent = d.help + " The name is how your VMs call it.";
+    $(".prefix").textContent = d.prefix ? `(boxe puts "${d.prefix.trim()}" before it)` : "";
+    $(".webhook-only").hidden = !d.webhook;
+    const github = d.kind === "github";
+    show("http", !github);
+    show("github", github);
+    show("key", !github && !d.webhook);
+    update();
+  };
+  preset.addEventListener("change", () => pick(true));
+  form.addEventListener("input", update);
+  form.addEventListener("change", update);
+  pick(false);
+}
+
+// Forms that ask before they do what cannot be undone.
+for (const f of document.querySelectorAll("form[data-confirm]")) {
+  f.addEventListener("submit", (e) => {
+    if (!confirm(f.dataset.confirm)) e.preventDefault();
+  });
 }
 
 // Emoji to pick from: they fill the field, which updates the command.

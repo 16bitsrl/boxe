@@ -1,0 +1,170 @@
+{{define "content"}}
+<div class="heading">
+  <h1>Integrations</h1>
+  {{if .User}}<div class="heading-actions">
+    <div class="cmd"><code><b>$</b> ssh {{.SSH}} integrations</code><button class="copy" data-copy="ssh {{.SSH}} integrations" hidden>Copy</button></div>
+    <a class="button primary" href="#add"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add integration</a>
+  </div>{{end}}
+</div>
+{{if not .User}}
+<div class="card note">
+  <p>You are logged in as <b>{{.Email}}</b>, but no GitHub account on boxe is linked to this email yet.</p>
+  <p>Ask an admin to add you to the team.</p>
+</div>
+{{else}}
+<p class="lede">Your API keys and webhooks. Your VMs call them through boxe, which adds the key: the VMs never see it.</p>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+
+{{if .Integrations}}
+<div class="integrations">
+{{range $ig := .Integrations}}
+<section class="card integration" id="integration-{{.Name}}">
+  <div class="ig-head">
+    <h2>{{.Name}}</h2>
+    <span class="badge kind">{{.Label}}</span>
+  </div>
+  <dl class="facts">
+    <dt>Calls</dt><dd>{{.Target}}</dd>
+    <dt>Key</dt><dd>{{.Auth}}</dd>
+    <dt>VMs</dt><dd class="vm-chips">
+      {{if .All}}<span class="on">All your VMs, also those you make later</span>
+      {{else if .VMs}}{{range .VMs}}<form method="post" action="/integrations/{{$ig.Name}}/detach">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="vm" value="{{.}}">
+        <span class="chip">{{.}}<button class="chip-x" title="Detach: ssh {{$.SSH}} integrations detach {{$ig.Name}} {{.}}" aria-label="Detach from {{.}}">×</button></span>
+      </form>{{end}}
+      {{else}}<span class="muted">none yet</span>{{end}}
+    </dd>
+  </dl>
+  <div class="use">
+    <span>In a VM</span>
+    <div class="cmd"><code><b>$</b> {{.Use}}</code><button class="copy" data-copy="{{.Use}}" hidden title="Copy the command">Copy</button></div>
+  </div>
+  {{if and (not .All) .Others}}
+  <form class="manage" method="post" action="/integrations/{{.Name}}/attach">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <p><b>Attach</b> Lets one more VM call it.</p>
+    <label>VM <select name="vm" data-arg="">{{range .Others}}<option>{{.}}</option>{{end}}</select></label>
+    <button>Attach</button>
+    <div class="said">
+      <span>The same as</span>
+      <div class="cmd" data-cmd="ssh {{$.SSH}} {{.Cmds.attach}}"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.attach}} {{index .Others 0}}</code><button class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.attach}} {{index .Others 0}}" hidden title="Copy the command">Copy</button></div>
+    </div>
+  </form>
+  {{end}}
+  <form class="manage" method="post" action="/integrations/{{.Name}}/all">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{if .All}}<input type="hidden" name="on" value="0">
+    <p><b>All VMs</b> Every VM of yours calls it. Stop, to choose them one by one.</p>
+    <button>Only some VMs</button>
+    <div class="said">
+      <span>The same as</span>
+      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.notall}}</code><button class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.notall}}" hidden title="Copy the command">Copy</button></div>
+    </div>
+    {{else}}<input type="hidden" name="on" value="1">
+    <p><b>All VMs</b> Every VM of yours calls it, also those you make later.</p>
+    <button>Use in all VMs</button>
+    <div class="said">
+      <span>The same as</span>
+      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.all}}</code><button class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.all}}" hidden title="Copy the command">Copy</button></div>
+    </div>
+    {{end}}
+  </form>
+  <form class="manage" method="post" action="/integrations/{{.Name}}/delete" data-confirm="Delete {{.Name}}? Your VMs will no longer reach it.">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <p><b>Delete</b> Forgets the key: no VM calls it any more.</p>
+    <button class="danger">Delete</button>
+    <div class="said">
+      <span>The same as</span>
+      <div class="cmd"><code><b>$</b> ssh {{$.SSH}} {{.Cmds.rm}}</code><button class="copy" data-copy="ssh {{$.SSH}} {{.Cmds.rm}}" hidden title="Copy the command">Copy</button></div>
+    </div>
+  </form>
+</section>
+{{end}}
+</div>
+{{else}}
+<div class="card empty">
+  <p>No integrations yet. Add one below: a key for an API, a webhook of Slack or Discord, a GitHub token.</p>
+</div>
+{{end}}
+
+<h2 id="add">Add an integration</h2>
+<form class="card form add-integration" method="post" action="/integrations/add">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="field-row">
+    <div class="field">
+      <label for="preset">For</label>
+      <select id="preset" name="preset">
+        {{range .Presets}}<option value="{{.ID}}" data-kind="{{.Kind}}" data-target="{{.Target}}" data-header="{{.Header}}" data-prefix="{{.Prefix}}" data-webhook="{{if .Webhook}}1{{end}}" data-target-hint="{{.TargetHint}}" data-secret-hint="{{.SecretHint}}" data-help="{{.Help}}"{{if eq .ID $.Add.Preset}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+    </div>
+    <div class="field">
+      <label for="ig-name">Name</label>
+      <input id="ig-name" name="name" value="{{.Add.Name}}" placeholder="stripe" required autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="32">
+    </div>
+  </div>
+  <p class="hint preset-help">Any API: VMs call it without its key, boxe adds the header. The name is how your VMs call it.</p>
+  <div class="field" data-for="http">
+    <label for="target">URL</label>
+    <input id="target" name="target" value="{{.Add.Target}}" placeholder="https://api.example.com/v1" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <p class="hint webhook-only">The URL of a webhook is its secret: boxe keeps it like a key and your VMs never see it.</p>
+  </div>
+  <div class="field-row" data-for="key">
+    <div class="field">
+      <label for="header">Header</label>
+      <input id="header" name="header" value="{{.Add.Header}}" placeholder="Authorization" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="secret">Key <span class="prefix muted"></span></label>
+      <input id="secret" name="secret" type="password" placeholder="Bearer …" autocomplete="off">
+    </div>
+  </div>
+  <div class="field" data-for="github">
+    <label for="token">Token</label>
+    <input id="token" name="token" type="password" placeholder="github_pat_…" autocomplete="off">
+    <label class="check"><input type="checkbox" name="read_only"> Read only: clone and fetch, no push</label>
+  </div>
+  <div class="said">
+    <span>The same as</span>
+    <div class="cmd" data-cmd="ssh {{.SSH}} integrations add"><code><b>$</b> ssh {{.SSH}} {{.Cmds.add}}</code><button class="copy" data-copy="ssh {{.SSH}} {{.Cmds.add}}" hidden title="Copy the command">Copy</button></div>
+  </div>
+  <p class="hint">In a terminal the command asks for the key (for a webhook, its URL), so it stays out of your shell's history.</p>
+  <button class="primary">Add integration</button>
+</form>
+
+{{if .LLM}}
+<h2 id="models">Models</h2>
+<div class="card">
+  <p>Your API keys and subscriptions stay on boxe, which adds them to what your VMs send. In your VMs Claude Code, Codex, Shelley, OpenCode and pi use them with no setup.</p>
+  <table class="vms models">
+    <thead><tr><th>Provider</th><th>Status</th><th>In your VMs</th><th class="actions"><span class="sr">Command</span></th></tr></thead>
+    <tbody>
+    {{range .LLM}}
+    <tr>
+      <td><b>{{.Label}}</b></td>
+      <td>{{if .Set}}<span class="on">{{.Shown}}</span>{{else}}<span class="muted">{{.Shown}}</span>{{end}}</td>
+      <td><code>{{.InVMs}}</code></td>
+      <td class="actions"><div class="cmd small-cmd"><code><b>$</b> ssh {{$.SSH}} llm set {{.Provider}}</code><button class="copy" data-copy="ssh {{$.SSH}} llm set {{.Provider}}" hidden title="Copy the command">Copy</button></div></td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  <p class="hint">To add or change one, run its command in a terminal: it asks for the key, or tells how to sign in.</p>
+  <h3>Last 30 days</h3>
+  {{if .LLMUsage}}
+  <table class="vms usage">
+    <thead><tr><th>VM</th><th>Model</th><th class="num">Requests</th><th class="num">Input</th><th class="num">Output</th><th class="num">Cost</th></tr></thead>
+    <tbody>
+    {{range .LLMUsage}}
+    <tr><td class="owner">{{.VM}}</td><td class="owner">{{.Model}}</td><td class="num" data-label="Requests">{{.Requests}}</td>
+      <td class="num" data-label="Input">{{tokens .Input}}</td><td class="num" data-label="Output">{{tokens .Output}}</td><td class="num" data-label="Cost">{{cost .}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  <p class="hint">Total {{.LLMTotal}}, estimated from list prices: your provider's bill is what counts.</p>
+  {{else}}
+  <p class="muted">Your VMs used no model yet.</p>
+  {{end}}
+</div>
+{{end}}
+{{end}}
+{{end}}

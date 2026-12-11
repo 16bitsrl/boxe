@@ -625,3 +625,68 @@ func TestHideTargetLeavesOtherHosts(t *testing.T) {
 		t.Errorf("Location %q", l)
 	}
 }
+
+// attach <name> all gives the integration to every VM of its owner, those
+// made later too, until detach <name> all.
+func TestAttachToAllVMs(t *testing.T) {
+	hits := 0
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	defer up.Close()
+	c := newCLI(t, "alice", "bob")
+	c.must("alice", "new test")  // 10.42.0.2
+	c.must("alice", "new other") // 10.42.0.3
+	c.must("bob", "new bobs")    // 10.42.0.4
+	c.must("alice", "integrations add http stripe --target "+up.URL+" --header 'X-Key: s3cret'")
+	if out := c.must("alice", "integrations attach stripe all"); !strings.Contains(out, "your VMs") {
+		t.Errorf("attach all: %s", out)
+	}
+	c.must("alice", "new later") // 10.42.0.5
+	var list []integrationJSON
+	c.json("alice", "integrations --json", &list)
+	if len(list) != 1 || !list[0].All {
+		t.Errorf("--json: %+v", list)
+	}
+	if out := c.must("alice", "integrations"); !strings.Contains(out, "all VMs") {
+		t.Errorf("list:\n%s", out)
+	}
+	l, client := serveProxy(t, testProxy(c))
+	status := func(ip string) int {
+		l.set(ip)
+		client.CloseIdleConnections()
+		res, err := client.Get("http://stripe.int.boxe/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.ReadAll(res.Body)
+		res.Body.Close()
+		return res.StatusCode
+	}
+	for ip, want := range map[string]int{"10.42.0.2": 200, "10.42.0.3": 200, "10.42.0.5": 200, "10.42.0.4": 403} {
+		if s := status(ip); s != want {
+			t.Errorf("%s: %d, want %d", ip, s, want)
+		}
+	}
+	// One VM cannot leave it while it is for all of them.
+	if _, errOut, ok := c.run("alice", "integrations detach stripe test"); ok || !strings.Contains(errOut, "all") {
+		t.Errorf("detach one of all: %v %s", ok, errOut)
+	}
+	c.must("alice", "integrations detach stripe all")
+	if s := status("10.42.0.3"); s != 403 {
+		t.Errorf("after detach all: %d", s)
+	}
+
+	// A VM knows one GitHub token: one GitHub integration for all of them.
+	c.must("alice", "integrations add github gh1 --token ghp_one")
+	c.must("alice", "integrations add github gh2 --token ghp_two")
+	c.must("alice", "integrations attach gh1 all")
+	for _, cmd := range []string{"integrations attach gh2 test", "integrations attach gh2 all"} {
+		if _, errOut, ok := c.run("alice", cmd); ok || !strings.Contains(errOut, "gh1") {
+			t.Errorf("%s: %v %s", cmd, ok, errOut)
+		}
+	}
+	c.must("alice", "integrations detach gh1 all")
+	c.must("alice", "integrations attach gh2 test")
+	if _, errOut, ok := c.run("alice", "integrations attach gh1 all"); ok || !strings.Contains(errOut, "gh2") {
+		t.Errorf("all over another on one VM: %v %s", ok, errOut)
+	}
+}

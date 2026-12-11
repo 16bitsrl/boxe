@@ -198,8 +198,9 @@ func (b *Box) help(cmd string) string {
       integrations add http <name> --target <url> [--header 'Name: value']
       integrations add github <name> --token <token> [--read-only]
       integrations rm <name>
-      integrations attach|detach <name> <vm>
-    (- as a value reads it from stdin; in the VM: http://<name>.int.SUFFIX/)
+      integrations attach|detach <name> <vm|all>
+    (all: every VM of yours, later ones too; - as a value reads it from stdin;
+     in the VM: http://<name>.int.SUFFIX/)
   SSH images                            the images new VMs can start from
   SSH images prune                      an admin: delete now the old images no VM uses
   SSH images update                     an admin: download now a newer official image, if any

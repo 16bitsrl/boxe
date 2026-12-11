@@ -650,9 +650,9 @@ func shown(page string) []string {
 func (pt *panelTest) recordRuns() *[]string {
 	ran := &[]string{}
 	run := pt.web.run
-	pt.web.run = func(user, line string) ([]byte, error) {
+	pt.web.run = func(user, line string, answers ...string) ([]byte, error) {
 		*ran = append(*ran, user+": "+line)
-		return run(user, line)
+		return run(user, line, answers...)
 	}
 	return ran
 }

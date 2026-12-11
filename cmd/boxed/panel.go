@@ -38,7 +38,18 @@ var panelFiles embed.FS
 
 var panelPages = func() map[string]*template.Template {
 	funcs := template.FuncMap{
-		"size": size,
+		"size":   size,
+		"tokens": tokens,
+		// cost is what a VM's use of a model cost, as llm usage says it.
+		"cost": func(u llmUsageJSON) string {
+			switch {
+			case isPlan(u.Provider):
+				return "subscription"
+			case u.CostUSD == nil:
+				return "?"
+			}
+			return fmt.Sprintf("$%.2f", *u.CostUSD)
+		},
 		"list": func(s ...string) []string { return s },
 		"pct": func(p float64) string {
 			if p <= 0 {
@@ -66,7 +77,7 @@ var panelPages = func() map[string]*template.Template {
 	}
 	layout := template.Must(template.New("").Funcs(funcs).ParseFS(panelFiles, "panel/layout.html"))
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"vms", "vm", "console", "new", "me", "host", "message"} {
+	for _, name := range []string{"vms", "vm", "console", "new", "me", "host", "message", "integrations"} {
 		pages[name] = template.Must(template.Must(layout.Clone()).ParseFS(panelFiles, "panel/"+name+".html"))
 	}
 	return pages
@@ -85,12 +96,29 @@ func (b *Box) panel(w *Web) {
 		return list, err
 	}
 	w.keysOf = b.keys.AuthorizedKeys
-	w.run = func(user, line string) ([]byte, error) {
+	w.run = func(user, line string, answers ...string) ([]byte, error) {
+		// The answers to the command's questions, in turn: its secrets.
+		ask := func(prompt string) (string, error) {
+			if len(answers) == 0 {
+				return noInput(prompt)
+			}
+			a := answers[0]
+			answers = answers[1:]
+			return a, nil
+		}
 		var out bytes.Buffer
-		err := b.run(&out, noInput, user, line, "")
+		err := b.run(&out, ask, user, line, "")
 		return out.Bytes(), err
 	}
 	w.host = b.hostInfo
+	w.integrations = func(user string) ([]integrationJSON, error) {
+		list, err := b.store.Integrations(user)
+		js := []integrationJSON{}
+		for _, ig := range list {
+			js = append(js, b.integrationJSON(ig))
+		}
+		return js, err
+	}
 	w.samples = b.store.Samples
 	w.images = b.hv.Images
 	w.console = func(name string) (string, error) {
@@ -106,7 +134,7 @@ func (b *Box) panel(w *Web) {
 // panelPage is what a page of the panel shows.
 type panelPage struct {
 	Title   string
-	Nav     string // the current section: vms, host or me
+	Nav     string // the current section: vms, integrations, host or me
 	Email   string // who is logged in; "" on pages without a session
 	User    string // their GitHub user; "" if not linked
 	Admin   bool
@@ -137,6 +165,14 @@ type panelPage struct {
 	Message string
 	Logout  bool      // the message offers to log out
 	Action  panelLink // or this
+
+	Integrations   []igRow         // of the member
+	VMIntegrations []vmIntegration // the member's, on the page of their VM
+	LLM            []llmRow        // their keys and subscriptions; nil: no gateway
+	LLMUsage       []llmUsageJSON  // of the last 30 days
+	LLMTotal       string
+	Presets        []preset // to add an integration from
+	Add            addForm  // as typed in the form of a new integration
 }
 
 type panelLink struct{ Label, URL string }
@@ -260,6 +296,10 @@ func (w *Web) servePanel(rw http.ResponseWriter, r *http.Request) {
 		w.act(rw, r, name, action)
 		return
 	}
+	if name, action, ok := integrationAction(r.URL.Path); ok && r.Method == http.MethodPost {
+		w.actIntegration(rw, r, name, action)
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		rw.Header().Set("Allow", "GET, HEAD")
 		w.message(rw, http.StatusMethodNotAllowed, "Not allowed", "This page can only be read.")
@@ -276,6 +316,8 @@ func (w *Web) servePanel(rw http.ResponseWriter, r *http.Request) {
 		w.vmList(rw, p)
 	case path == "/new":
 		w.newPage(rw, http.StatusOK, p, defaultVM)
+	case path == "/integrations":
+		w.integrationsPage(rw, http.StatusOK, p, addForm{})
 	case path == "/me":
 		p.Title, p.Nav = "Account", "me"
 		if p.User != "" {
@@ -421,6 +463,9 @@ func (w *Web) vmPage(rw http.ResponseWriter, status int, p panelPage, v vmJSON, 
 	p.CPUs, p.Mems, p.Emojis = withChoice(cpuChoices, strconv.Itoa(v.CPUs)), withChoice(memChoices, v.Mem), emojiChoices
 	p.Sleep = p.Owns && v.State == "running"
 	p.Wake = v.State == "sleeping" && (p.Owns || w.usable(v, p.User))
+	if p.Owns {
+		p.VMIntegrations = w.vmIntegrations(p.User, v.Name)
+	}
 	w.render(rw, status, "vm", p)
 }
 
@@ -504,32 +549,41 @@ func panelAction(path string) (name, action string, ok bool) {
 	}
 	rest, ok := strings.CutPrefix(path, "/vm/")
 	name, action, _ = strings.Cut(rest, "/")
-	return name, action, ok && slices.Contains([]string{"restart", "delete", "copy", "comment", "emoji", "resize", "sleep", "wake"}, action)
+	return name, action, ok && slices.Contains([]string{"restart", "delete", "copy", "comment", "emoji", "resize", "sleep", "wake", "attach", "detach"}, action)
 }
 
-// act runs a form of the panel: only from the panel itself, in the session
-// it was made for, on a VM the member may manage.
-func (w *Web) act(rw http.ResponseWriter, r *http.Request, name, action string) {
+// checkForm lets a form of the panel through only from the panel itself,
+// in the session it was made for: the page, and who sent it.
+func (w *Web) checkForm(rw http.ResponseWriter, r *http.Request) (panelPage, string, bool) {
 	s, ok := w.session(r, w.cfg.Domain)
 	var p panelPage
 	if ok {
 		p = w.page(s)
 	}
 	if err := http.NewCrossOriginProtection().Check(r); err != nil {
-		p.Title, p.Message = "Not allowed", "VMs can only be changed from this panel."
+		p.Title, p.Message = "Not allowed", "This can only be changed from this panel."
 		w.render(rw, http.StatusForbidden, "message", p)
-		return
+		return p, "", false
 	}
 	if !ok || !hmac.Equal([]byte(r.PostFormValue("csrf")), []byte(p.CSRF)) {
 		p.Title, p.Message = "Page expired", "Open the page again and retry."
 		w.render(rw, http.StatusForbidden, "message", p)
+		return p, "", false
+	}
+	return p, s.E, true
+}
+
+// act runs a form of the panel on a VM the member may manage.
+func (w *Web) act(rw http.ResponseWriter, r *http.Request, name, action string) {
+	p, email, ok := w.checkForm(rw, r)
+	if !ok {
 		return
 	}
 	if action == "new" {
 		n := newVM{Name: strings.TrimSpace(r.PostFormValue("name")), Image: r.PostFormValue("image"),
 			CPU: r.PostFormValue("cpu"), Mem: r.PostFormValue("mem")}
 		_, def := w.imagesAndDefault()
-		w.createVM(rw, r, p, s.E, n, nil, newCommand(n, def))
+		w.createVM(rw, r, p, email, n, nil, newCommand(n, def))
 		return
 	}
 	// Its owner or an admin; restart and remove check it again, and copy
@@ -540,7 +594,7 @@ func (w *Web) act(rw http.ResponseWriter, r *http.Request, name, action string) 
 	}
 	if action == "copy" {
 		n := newVM{Name: strings.TrimSpace(r.PostFormValue("name"))}
-		w.createVM(rw, r, p, s.E, n, &v, copyCommand(v.Name, n.Name))
+		w.createVM(rw, r, p, email, n, &v, copyCommand(v.Name, n.Name))
 		return
 	}
 	if action == "delete" && r.PostFormValue("confirm") != v.Name {
@@ -565,6 +619,10 @@ func (w *Web) act(rw http.ResponseWriter, r *http.Request, name, action string) 
 		cpu, mem := r.PostFormValue("cpu"), r.PostFormValue("mem")
 		err = errors.Join(oneWord("CPU", cpu), oneWord("RAM", mem))
 		words = resizeCommand(v, cpu, mem)
+	case "attach", "detach":
+		ig := r.PostFormValue("integration")
+		err = oneWord("integration", ig)
+		words = []string{"integrations", action, ig, v.Name}
 	default:
 		words = []string{map[string]string{"delete": "rm"}[action], v.Name}
 		if words[0] == "" {
@@ -581,13 +639,17 @@ func (w *Web) act(rw http.ResponseWriter, r *http.Request, name, action string) 
 		w.vmPage(rw, http.StatusInternalServerError, p, v, "")
 		return
 	}
-	log.Printf("web: %s (%s): %s %s", s.E, p.User, action, v.Name)
+	log.Printf("web: %s (%s): %s %s", email, p.User, action, v.Name)
 	if action == "delete" {
 		p.Title, p.Message = "Deleted", v.Name+" is deleted."
 		w.render(rw, http.StatusOK, "message", p)
 		return
 	}
-	http.Redirect(rw, r, "/vm/"+v.Name, http.StatusSeeOther)
+	to := "/vm/" + v.Name
+	if action == "attach" || action == "detach" {
+		to += "#integrations"
+	}
+	http.Redirect(rw, r, to, http.StatusSeeOther)
 }
 
 // createVM makes n for p's member, or a copy of src, with the command
