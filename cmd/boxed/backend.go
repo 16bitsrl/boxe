@@ -167,7 +167,10 @@ func (b *Box) frontJump(rw http.ResponseWriter, r *http.Request) {
 
 // handOff answers the front with head and the open connection c, passed
 // along as a file descriptor: the front owns it from then on, and c can
-// close here.
+// close here. A copy of it stays open until the front says it has it
+// (it closes the request's connection) or for handOffWait: on macOS a
+// socket whose last open descriptor is in flight can be closed under
+// load, and the front would get it dead.
 func handOff(rw http.ResponseWriter, head []byte, c net.Conn) error {
 	sc, ok := c.(syscall.Conn)
 	if !ok {
@@ -177,13 +180,23 @@ func handOff(rw http.ResponseWriter, head []byte, c net.Conn) error {
 	if err != nil {
 		return err
 	}
-	conn, _, err := http.NewResponseController(rw).Hijack()
+	fc, ok := c.(interface{ File() (*os.File, error) })
+	if !ok {
+		return errors.New("cannot hand over this connection")
+	}
+	keep, err := fc.File()
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	conn, _, err := http.NewResponseController(rw).Hijack()
+	if err != nil {
+		keep.Close()
+		return err
+	}
 	uc, ok := conn.(*net.UnixConn)
 	if !ok {
+		keep.Close()
+		conn.Close()
 		return errors.New("not the front")
 	}
 	var n int
@@ -191,13 +204,25 @@ func handOff(rw http.ResponseWriter, head []byte, c net.Conn) error {
 	if err := raw.Control(func(fd uintptr) {
 		n, _, werr = uc.WriteMsgUnix(head, syscall.UnixRights(int(fd)), nil)
 	}); err != nil {
+		keep.Close()
+		conn.Close()
 		return err
 	}
 	if werr == nil && n < len(head) {
 		_, werr = uc.Write(head[n:])
 	}
+	go func() {
+		defer keep.Close()
+		defer uc.Close()
+		uc.CloseWrite() // the end of the answer
+		uc.SetReadDeadline(time.Now().Add(handOffWait))
+		io.Copy(io.Discard, uc)
+	}()
 	return werr
 }
+
+// handOffWait is how long boxed keeps a connection it handed over, at most.
+const handOffWait = 5 * time.Second
 
 // Hop-by-hop headers, which are for one connection, not passed on.
 var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",

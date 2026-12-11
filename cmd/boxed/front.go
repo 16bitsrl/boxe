@@ -517,6 +517,7 @@ func (f *Front) upgrade(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, restarting+".", http.StatusBadGateway)
 		return
 	}
+	c.Close() // boxed may let go of its copy of vm: it is ours
 	client, cbuf, err := http.NewResponseController(rw).Hijack()
 	if err != nil {
 		return
