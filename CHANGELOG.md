@@ -4,6 +4,15 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.10.2 (2026-12-11)
+
+- The panel's main buttons move like the site's when you point at them.
+- boxed keeps a connection it hands to the front open until the front
+  has it. Under load on macOS a new web terminal, VM web page or
+  `ssh <vm>.boxe` could be closed at once; no such case was seen on Linux.
+  The front's half of the fix needs `deploy.sh --front`, which closes
+  open sessions; without it boxed lets go after 5 seconds.
+
 ## v0.10.1 (2026-12-11)
 
 Fixes from a review of v0.9.0 and v0.10.0.
