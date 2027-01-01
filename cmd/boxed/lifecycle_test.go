@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,8 @@ type fakeHost struct {
 	devDir     string
 	agent      []string                         // commands boxe-agent got, as "<vm> <command>"
 	noAgent    bool                             // VMs from an image without boxe-agent
+	down       map[string]bool                  // address -> nobody is there
+	stopping   bool                             // the host is shutting down
 	hung       map[string]bool                  // VM name or its SSH address -> takes connections and never answers
 	agentErr   map[string]string                // command -> error boxe-agent answers
 	hangUp     map[string]int                   // "vm command" -> times boxe-agent hangs up without answering
@@ -42,6 +45,7 @@ type fakeHost struct {
 	builds     []string                         // Docker images on the host, as repository:tag
 	mem        map[string]int64                 // unit -> RAM it takes, in bytes
 	disk       string                           // zfs list of the VM disks: name, referenced
+	onRun      func(vm string)                  // runs as a hypervisor starts
 	onSSH      func()                           // runs once, when something next waits for a VM's sshd
 	journal    map[string]string                // unit -> what its process printed, as journalctl shows it
 	zpool      string                           // what zpool status -x says; "": healthy
@@ -62,6 +66,9 @@ func (f *fakeHost) dial(network, addr string, _ time.Duration) (net.Conn, error)
 	f.mu.Lock()
 	hung := f.hung[addr] || network == "unix" && f.hung[filepath.Base(filepath.Dir(addr))]
 	f.mu.Unlock()
+	if f.isDown(addr) {
+		return nil, errors.New("no route to host")
+	}
 	c, s := net.Pipe()
 	if hung {
 		if network == "unix" {
@@ -121,6 +128,12 @@ func (f *fakeHost) dial(network, addr string, _ time.Duration) (net.Conn, error)
 	return c, nil
 }
 
+func (f *fakeHost) isDown(addr string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.down[addr]
+}
+
 // silentConn is a connection to a VM that hangs: nothing is ever read from
 // it, and its deadline passes at once to keep the tests fast.
 type silentConn struct{ net.Conn }
@@ -129,6 +142,9 @@ func (silentConn) Read([]byte) (int, error)    { return 0, os.ErrDeadlineExceede
 func (silentConn) Write(b []byte) (int, error) { return len(b), nil }
 
 func (f *fakeHost) exec(d time.Duration, name string, args ...string) ([]byte, error) {
+	if name == "systemd-run" && f.onRun != nil {
+		f.onRun(strings.TrimPrefix(args[slices.Index(args, "--unit")+1], unit("")))
+	}
 	out, err := f.do(d, name, args...)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -155,7 +171,7 @@ func (f *fakeHost) do(_ time.Duration, name string, args ...string) ([]byte, err
 	}
 	for p := range f.fail {
 		if strings.HasPrefix(cmd, p) {
-			return []byte("failed"), errors.New("exit status 1")
+			return []byte("no answer"), errors.New("exit status 1")
 		}
 	}
 	switch {
@@ -189,6 +205,11 @@ func (f *fakeHost) do(_ time.Duration, name string, args ...string) ([]byte, err
 				return []byte(f.journal[strings.TrimSuffix(u, ".service")]), nil
 			}
 		}
+	case cmd == "systemctl is-system-running":
+		if f.stopping {
+			return []byte("stopping\n"), errors.New("exit status 1")
+		}
+		return []byte("running\n"), nil
 	case strings.HasPrefix(cmd, "systemctl is-active"):
 		if f.running[args[len(args)-1]] {
 			return []byte("active\n"), nil
@@ -313,7 +334,7 @@ func (f *fakeHost) do(_ time.Duration, name string, args ...string) ([]byte, err
 			os.WriteFile(filepath.Join(dir, "state.json"), []byte("{}"), 0o600)
 			os.WriteFile(filepath.Join(dir, "memory-ranges"), nil, 0o600)
 			os.Truncate(filepath.Join(dir, "memory-ranges"), 1<<30) // all holes: the RAM's size, no space
-			os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"cpus":{"boot_vcpus":2},"memory":{"size":1073741824},`+
+			os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"payload":{"kernel":"/old/vmlinux","cmdline":"quiet"},"cpus":{"boot_vcpus":2},"memory":{"size":1073741824},`+
 				`"disks":[{"id":"_disk0","path":"/dev/zd0"},{"id":"_disk1","path":"/old/config.tar","readonly":true}],`+
 				`"net":[{"id":"_net2","tap":"tap99","mac":"02:42:0a:2a:00:63"}],"vsock":{"cid":3,"socket":"/old.vsock"}}`), 0o600)
 			if f.onSave != nil {
@@ -355,7 +376,7 @@ func newFakeHypervisor(t *testing.T) (*Hypervisor, *fakeHost) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeHost{fail: map[string]bool{}, running: map[string]bool{}, failed: map[string]bool{}, paused: map[string]bool{}, cpu: map[string]int64{},
+	f := &fakeHost{down: map[string]bool{}, fail: map[string]bool{}, running: map[string]bool{}, failed: map[string]bool{}, paused: map[string]bool{}, cpu: map[string]int64{},
 		agentErr: map[string]string{}, schedule: map[string]string{}, hangUp: map[string]int{}, hung: map[string]bool{}, origin: map[string]string{}, timeout: map[string]int{}, devDir: t.TempDir()}
 	h := &Hypervisor{BaseSnapshot: "boxe/images/base@base", Dataset: "boxe/vms", Kernel: "vmlinux",
 		ConfigDir: t.TempDir(), SleepDir: t.TempDir(), StateDir: t.TempDir(), HostCA: ca, DevDir: f.devDir, Exec: f.exec, Dial: f.dial}

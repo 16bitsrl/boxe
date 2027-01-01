@@ -40,7 +40,7 @@ func main() {
 		diskWarn    = flag.Int("disk-warn", 90, "/healthz and the host page tell when the system disk or the pool of the VM disks is this full, in percent; 0: never")
 		buildBase   = flag.String("build-base", "/usr/local/sbin/boxe-build-base", "scripts/build-base.sh as installed, which makes an image of a downloaded one")
 		dataset     = flag.String("dataset", "boxe/vms", "ZFS dataset holding the VM disks")
-		kernel      = flag.String("kernel", "/var/lib/boxe/kernels/vmlinux-7.2.8-boxe", "guest kernel")
+		kernel      = flag.String("kernel", "/var/lib/boxe/kernels/vmlinux-7.3.11-boxe", "guest kernel")
 		tsName      = flag.String("ts-hostname", "boxe", "Tailscale node name, what users ssh to; empty to disable Tailscale")
 		listen      = flag.String("listen", "", "extra plain TCP address to listen on, e.g. 127.0.0.1:2222")
 		httpAddr    = flag.String("http", ":8080", "HTTP address for the web front end (TLS ends at the proxy in front); empty to disable")
@@ -193,15 +193,13 @@ func main() {
 
 	go b.RefreshLoop(10 * time.Minute)
 
-	// Bring back VMs after a host reboot.
-	vms, err := store.List("")
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		log.Fatal(err)
 	}
-	for _, v := range vms {
-		if err := b.hv.Start(v); err != nil {
-			log.Printf("start %s: %v", v.Name, err)
-		}
+	vms, err := b.startVMs(strings.TrimSpace(string(boot)))
+	if err != nil {
+		log.Fatal(err)
 	}
 	// For the VMs, on the gateway: integrations and DNS (integrations.go, dns.go).
 	d := &DNS{Suffix: *sshSuffix, Domain: webDomain, Upstream: splitList(*dns), Closed: b.dnsClosed}

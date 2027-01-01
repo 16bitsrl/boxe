@@ -30,7 +30,7 @@ func TestCheckSetup(t *testing.T) {
 		gone string
 		want string
 	}{
-		{"no kernel", &Hypervisor{Kernel: kernel + "-7.2.8-boxe"}, "", "-kernel"},
+		{"no kernel", &Hypervisor{Kernel: kernel + "-7.3.11-boxe"}, "", "-kernel"},
 		{"no cloud-hypervisor", &Hypervisor{Kernel: kernel}, "/usr/local/bin/cloud-hypervisor", "cloud-hypervisor"},
 		{"no ch-remote", &Hypervisor{Kernel: kernel, SleepDir: "/boxe/sleep"}, "ch-remote", "ch-remote"},
 	} {

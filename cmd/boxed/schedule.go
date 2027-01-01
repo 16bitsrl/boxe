@@ -341,9 +341,7 @@ func (b *Box) wakeForJob(v VM, now time.Time) {
 	_, what := nextJob(cur.Schedule, cur.NextJob.Add(-time.Second))
 	err = b.makeRoom(cur)
 	if err == nil {
-		done := b.change(cur.Name)
-		err = b.hv.Wake(cur)
-		done()
+		err = b.wakeUp(cur)
 	}
 	if err != nil {
 		// Next time: its next run, or another try soon. A timer's next run

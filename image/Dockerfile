@@ -56,15 +56,15 @@ RUN install -d /out/extension && tar -xzf /tmp/browse.tgz -C /tmp && install -m 
 # boxeuntu itself changes.
 FROM ${BASE} AS opencode
 RUN --mount=type=bind,source=boxeuntu,target=/usr/local/bin/boxeuntu \
-    boxeuntu update opencode --version 2.2.7 && opencode --version | grep -qx 'opencode v2.2.7'
+    boxeuntu update opencode --version 2.7.0 && opencode --version | grep -qx 'opencode v2.7.0'
 
 # Google Chrome, under Google's terms. Pinned: it is the largest layer we
 # add (some 230 MB), and "the latest when the image is built" made it a new
 # one at every version. scripts/bump-chrome.sh moves it to the current
 # stable: run it before every change that publishes a new image.
 FROM scratch AS chrome
-ADD --checksum=sha256:a656b2db00a8cb7f13a1d754f6aad91f84014906452c6dfb7f3ead93035da03b \
-    https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.88-1_amd64.deb /chrome.deb
+ADD --checksum=sha256:41145cd1d7b45a1e6138cb5dd57af3ceadd500693c011638c9befc8be8cede84 \
+    https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_159.0.8154.112-1_amd64.deb /chrome.deb
 
 # Our own files, laid out as in the image: one small layer.
 FROM scratch AS files

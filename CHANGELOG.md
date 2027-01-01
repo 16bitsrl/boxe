@@ -4,6 +4,28 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.12.0 (2027-01-01)
+
+Before you upgrade: `boxed` now expects the guest kernel 7.3.11 at
+`/var/lib/boxe/kernels/vmlinux-7.3.11-boxe` (README, step 3 of the
+installation) and does not start without it. To stay on the old one for
+now, set `-kernel /var/lib/boxe/kernels/vmlinux-7.2.8-boxe`.
+The first start of this version still turns on every VM, since it is not
+known yet which ones were turned off: run `ssh boxe stop <name>` on those.
+
+- **`ssh boxe stop <name>` turns a VM off**, and it stays off until
+  `ssh boxe restart <name>`. It takes no RAM, in your quota either.
+- **VMs that were off stay off.** Every time `boxed` restarted, as with each
+  deploy, it used to turn on all the VMs that were off, also those you had
+  powered off from inside. Now it starts only those that crashed or did
+  not boot and, after a reboot of the host, those that were on.
+- Connecting to a VM that is off says so, and how to turn it on.
+- **Guest kernel 7.3.11**, a maintained one: 7.2 gets no more fixes. VMs
+  take it when they restart; a VM that sleeps wakes up on its old kernel
+  and boots the new one the next time it restarts.
+- All dependencies updated, among them `golang.org/x/net`, which had a
+  known vulnerability. In new VMs: Chrome 159 and opencode 2.7.0.
+
 ## v0.11.0 (2027-01-01)
 
 - **VMs give back the RAM they free.** Memory that programs in a VM return

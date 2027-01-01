@@ -257,6 +257,7 @@ ssh boxe known-hosts &gt;&gt; ~/.ssh/known_hosts</code></pre>
         <tr><th scope="row"><code>images</code></th><td>The images new VMs can start from</td></tr>
         <tr class="gap"><th scope="row"><code>ls [-a]</code></th><td>Your VMs and what they use (<code>-a</code>: everyone's)</td></tr>
         <tr><th scope="row"><code>restart &lt;name&gt;</code></th><td>Power a VM off and on again</td></tr>
+        <tr><th scope="row"><code>stop &lt;name&gt;</code></th><td>Turn a VM off: it stays off until you restart it</td></tr>
         <tr><th scope="row"><code>resize &lt;name&gt; --cpu N --mem SIZE</code></th><td>Change a VM's CPUs or RAM: it restarts, its disk stays</td></tr>
         <tr><th scope="row"><code>ttl &lt;name&gt; &lt;2h|3d|off&gt;</code></th><td>Delete a VM by itself after a while</td></tr>
         <tr><th scope="row"><code>rm &lt;name&gt;</code></th><td>Delete a VM</td></tr>
@@ -284,7 +285,7 @@ ssh boxe known-hosts &gt;&gt; ~/.ssh/known_hosts</code></pre>
     <ul class="needs">
       <li><code>/dev/kvm</code> and a ZFS pool</li>
       <li>Cloud Hypervisor v54 or later</li>
-      <li>A guest kernel from <code>cloud-hypervisor/linux</code></li>
+      <li>A guest kernel, with our configuration</li>
       <li>Docker on the host, for the base image; Go on your computer, to build <code>boxed</code></li>
       <li><code>nftables</code> and <code>iptables</code></li>
       <li>For the web: an OIDC provider, and a wildcard DNS record with a TLS proxy such as Caddy, or a Cloudflare Tunnel if the host has no public IP</li>

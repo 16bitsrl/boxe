@@ -252,7 +252,7 @@ func markSaved(dir string) error {
 	return f.Close()
 }
 
-// retarget points the snapshot of v at its devices as they are now: the
+// retarget points the snapshot of v at its devices and kernel as they are now: the
 // zvol may have another /dev/zdN after a host reboot. An error if the saved
 // memory is not whole: the hypervisor would take what is missing as zeroes.
 func (h *Hypervisor) retarget(v VM, disk string) error {
@@ -293,6 +293,11 @@ func (h *Hypervisor) retarget(v VM, disk string) error {
 	net0, ok2 := nets[0].(map[string]any)
 	if !ok0 || !ok1 || !ok2 {
 		return fmt.Errorf("%s: unexpected devices in the snapshot", v.Name)
+	}
+	if p, ok := c["payload"].(map[string]any); ok {
+		// Not used to wake it up, but read again when it reboots: only the
+		// current kernel is there for its hypervisor (start).
+		p["kernel"] = h.Kernel
 	}
 	disk0["path"] = disk
 	disk1["path"] = h.config(v.Name)
@@ -675,7 +680,9 @@ func (b *Box) sleepIdle(now time.Time) {
 		return
 	}
 	for _, v := range vms {
-		if b.hv.State(v.Name) != "running" {
+		state := b.hv.State(v.Name)
+		b.noticePower(v, state)
+		if state != "running" {
 			b.actMu.Lock()
 			b.forget(v.Name)
 			b.actMu.Unlock()
@@ -857,9 +864,7 @@ func (b *Box) wakeIf(name string, ok func(VM) bool) error {
 		return err
 	}
 	start := time.Now()
-	done := b.change(name)
-	err = b.hv.Wake(v)
-	done()
+	err = b.wakeUp(v)
 	b.mu.Unlock()
 	if err != nil {
 		log.Printf("%s: wake %s: %v", v.Owner, name, err)
@@ -900,7 +905,7 @@ func (b *Box) makeUserRoom(v VM) error {
 	synced := b.syncFront(time.Now())
 	b.actMu.Lock()
 	for _, o := range vms {
-		if o.Name == v.Name || b.hv.Sleeping(o.Name) {
+		if o.Name == v.Name || b.hv.Sleeping(o.Name) || o.Power == powerStopped {
 			continue
 		}
 		m, _ := memMiB(o.Mem)
@@ -962,7 +967,7 @@ func (b *Box) makeHostRoom(v VM, keep string) error {
 	synced := b.syncFront(now)
 	b.actMu.Lock()
 	for _, o := range vms {
-		if o.Name == v.Name || b.hv.Sleeping(o.Name) {
+		if o.Name == v.Name || b.hv.Sleeping(o.Name) || o.Power == powerStopped {
 			continue
 		}
 		m, _ := memMiB(o.Mem)
@@ -1038,11 +1043,19 @@ func (b *Box) cmdWake(o output, user string, args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: ssh %s wake <name>", b.name)
 	}
-	if _, err := b.usable(user, args[0]); err != nil {
+	v, err := b.usable(user, args[0])
+	if err != nil {
 		return err
 	}
 	if err := b.wake(user, args[0]); err != nil {
 		return err
+	}
+	switch state := b.hv.State(v.Name); state {
+	case "running", "starting":
+	case "stopped":
+		return b.offError(user, v)
+	default:
+		return fmt.Errorf("%s is %s: ssh %s restart %s boots it afresh", v.Name, state, b.name, v.Name)
 	}
 	o.print(done{args[0], "running"}, args[0]+" is awake\n")
 	return nil

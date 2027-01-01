@@ -35,7 +35,19 @@ type VM struct {
 	// comment, ssh boxe emoji); both may be empty.
 	Comment string
 	Emoji   string
+	// Power is "" for a VM that is on (awake or asleep), powerStopped or
+	// powerStarting.
+	Power string
 }
+
+const (
+	// powerStopped: turned off on purpose, with ssh boxe stop or from inside.
+	// It stays off until someone restarts it, even if the host reboots.
+	powerStopped = "off"
+	// powerStarting: it should be on and its boot did not end, or failed:
+	// boxed tries again when it starts.
+	powerStarting = "starting"
+)
 
 func (v VM) IP() string  { return vmAddr(v.Index).String() }
 func (v VM) MAC() string { return fmt.Sprintf("02:42:0a:2a:%02x:%02x", v.Index>>8, v.Index&255) }
@@ -175,6 +187,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	db.Exec("ALTER TABLE vms ADD COLUMN uid TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE vms ADD COLUMN comment TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE vms ADD COLUMN emoji TEXT NOT NULL DEFAULT ''")
+	db.Exec("ALTER TABLE vms ADD COLUMN power TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE integrations ADD COLUMN all_vms INTEGER NOT NULL DEFAULT 0")
 	if _, err := db.Exec("UPDATE vms SET uid = lower(hex(randomblob(16))) WHERE uid = ''"); err != nil {
 		return nil, err
@@ -196,7 +209,7 @@ CREATE TABLE IF NOT EXISTS settings (
 func scanVM(row interface{ Scan(...any) error }) (VM, error) {
 	var v VM
 	var created, expires, next string
-	err := row.Scan(&v.Name, &v.Owner, &v.Index, &v.CPUs, &v.Mem, &created, &v.Image, &expires, &v.KeepAwake, &v.Egress, &next, &v.Schedule, &v.PublicPort, &v.UID, &v.Comment, &v.Emoji)
+	err := row.Scan(&v.Name, &v.Owner, &v.Index, &v.CPUs, &v.Mem, &created, &v.Image, &expires, &v.KeepAwake, &v.Egress, &next, &v.Schedule, &v.PublicPort, &v.UID, &v.Comment, &v.Emoji, &v.Power)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, errNotFound
 	}
@@ -206,7 +219,7 @@ func scanVM(row interface{ Scan(...any) error }) (VM, error) {
 	return v, err
 }
 
-const vmCols = "name, owner, idx, cpus, mem, created_at, image, expires_at, keep_awake, egress, next_job, schedule, public_port, uid, comment, emoji"
+const vmCols = "name, owner, idx, cpus, mem, created_at, image, expires_at, keep_awake, egress, next_job, schedule, public_port, uid, comment, emoji, power"
 
 func (s *Store) Get(name string) (VM, error) {
 	return scanVM(s.db.QueryRow("SELECT "+vmCols+" FROM vms WHERE name = ?", name))
@@ -254,9 +267,9 @@ func (s *Store) Insert(v *VM) error {
 	if v.Egress == "" {
 		v.Egress = egressAll
 	}
-	_, err = s.db.Exec("INSERT INTO vms ("+vmCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err = s.db.Exec("INSERT INTO vms ("+vmCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		v.Name, v.Owner, v.Index, v.CPUs, v.Mem, v.Created.Format(time.RFC3339), v.Image, timeCol(v.Expires), v.KeepAwake, v.Egress,
-		timeCol(v.NextJob), v.Schedule, v.PublicPort, v.UID, v.Comment, v.Emoji)
+		timeCol(v.NextJob), v.Schedule, v.PublicPort, v.UID, v.Comment, v.Emoji, v.Power)
 	return err
 }
 
@@ -266,15 +279,38 @@ func (s *Store) SetExpires(name string, t time.Time) error {
 	return err
 }
 
-// SetSize sets the CPUs and RAM the VM boots with.
-func (s *Store) SetSize(name string, cpus int, mem string) error {
-	_, err := s.db.Exec("UPDATE vms SET cpus = ?, mem = ? WHERE name = ?", cpus, mem, name)
+// SetSize sets the CPUs and RAM the VM boots with, and VM.Power with them.
+func (s *Store) SetSize(name string, cpus int, mem, power string) error {
+	_, err := s.db.Exec("UPDATE vms SET cpus = ?, mem = ?, power = ? WHERE name = ?", cpus, mem, power, name)
 	return err
 }
 
 func (s *Store) SetKeepAwake(name string, on bool) error {
 	_, err := s.db.Exec("UPDATE vms SET keep_awake = ? WHERE name = ?", on, name)
 	return err
+}
+
+// SetPower records whether the VM is off (powerStopped, powerStarting or "").
+func (s *Store) SetPower(name, power string) error {
+	_, err := s.db.Exec("UPDATE vms SET power = ? WHERE name = ?", power, name)
+	return err
+}
+
+// HostRebooted records that the host runs since boot, and that the VMs that
+// were on are to start again.
+func (s *Store) HostRebooted(boot string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE vms SET power = ? WHERE power = ''", powerStarting); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", bootKey, boot); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SetPublic opens port of the VM to anyone; 0 closes it.

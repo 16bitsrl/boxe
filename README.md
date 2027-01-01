@@ -243,6 +243,7 @@ ssh boxe cp <name> [new-name]              copy a VM, even a running one (--cpu,
 ssh boxe fork <name> [new-name]            copy a running VM with its memory
 ssh boxe ttl <name> <2h|3d|off>            delete a VM by itself after a while
 ssh boxe restart <name>                    power a VM off and on again (an admin: anyone's)
+ssh boxe stop <name>                       turn a VM off: it stays off until you restart it (an admin: anyone's)
 ssh boxe resize <name> --cpu N --mem SIZE  change a VM's CPUs or RAM: it restarts, its disk stays (an admin: anyone's)
 ssh boxe sleep <name>                      put a VM to sleep now
 ssh boxe wake <name>                       wake a VM up (connecting does too)
@@ -293,6 +294,11 @@ not enough). What the VM's own system keeps as disk cache does not: it is
 taken on the host all the same. To see what programs use,
 run `free -h` in the VM; a VM that needs less RAM than it has can be
 given less with `resize`.
+
+`stop` turns a VM off: it keeps its disk, name and address, takes no RAM,
+and nothing wakes it up, not even a reboot of the host. `restart` turns it
+on again. A VM turned off from inside (`sudo poweroff`) stays off the same
+way. A sleeping VM that is stopped forgets its memory.
 
 `resize` powers the VM off and boots it again with the new CPUs and RAM:
 programs restart, the disk, name, address and links stay. A sleeping VM
@@ -496,15 +502,15 @@ only where nested virtualization is offered (GCP, Azure, AWS C8i/M8i/R8i).
    [release](https://github.com/cloud-hypervisor/cloud-hypervisor/releases),
    `cloud-hypervisor-static` as `/usr/local/bin/cloud-hypervisor` and
    `ch-remote-static` as `/usr/local/bin/ch-remote` (sleep and fork use it).
-3. **Guest kernel:** the `ch-7.2.8` branch of
-   `github.com/cloud-hypervisor/linux`, with `kernel/config-7.2.8-boxe`.
+3. **Guest kernel:** the stable 7.3.11 from
+   [kernel.org](https://kernel.org), with `kernel/config-7.3.11-boxe`.
    It builds in a few minutes:
    ```
    apt install build-essential flex bison bc libelf-dev libssl-dev
-   git clone --depth 1 -b ch-7.2.8 https://github.com/cloud-hypervisor/linux
-   cp kernel/config-7.2.8-boxe linux/.config
+   git clone --depth 1 -b v7.3.11 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+   cp kernel/config-7.3.11-boxe linux/.config
    make -C linux olddefconfig && make -C linux -j$(nproc) vmlinux
-   install -D -m644 linux/vmlinux /var/lib/boxe/kernels/vmlinux-7.2.8-boxe
+   install -D -m644 linux/vmlinux /var/lib/boxe/kernels/vmlinux-7.3.11-boxe
    ```
    That path is `boxed`'s default; a kernel elsewhere needs `-kernel`.
 4. **Base image:** `boxed` downloads the official one, boxeuntu
@@ -690,8 +696,8 @@ Cloudflare, and nothing listens on the internet.
   `~/.ssh/config` (`ssh boxe ssh-config` prints the new entry).
 - **New guest kernel:** install it under a new name and point `-kernel`
   at it. Keep the old file until every VM has restarted on the new one
-  (`ssh boxe restart <name>`): a VM started from it needs it to stop or
-  go to sleep.
+  (`ssh boxe restart <name>`). A VM that was asleep wakes up on the old
+  kernel, and boots the new one when it restarts.
 - **Other images:** build them from the base image, as
   `image/laravel/Dockerfile` explains, under names like `<name>-<date>`
   (or `<name>-<date>-2` for a second one that day) next to the base
@@ -748,8 +754,10 @@ Cloudflare, and nothing listens on the internet.
   awake, since most use less than they have, but only with swap or zram on
   the host (never swap on a zvol): without it, a host that runs out kills
   the biggest VM, as a power cut. The VM boots again by itself.
-- **After a host reboot:** `boxed` starts every VM again. A VM that fails to
-  start shows as `failed` in `ssh boxe ls`; `ssh boxe restart <name>` retries it.
+- **After a host reboot:** `boxed` starts again the VMs that were on; those
+  turned off (`ssh boxe stop <name>`, or from inside) stay off. Restarting
+  `boxed` turns none of them on either. A VM that fails to start shows as
+  `failed` in `ssh boxe ls`; `ssh boxe restart <name>` retries it.
 - **A VM that cannot go to sleep** (the host's disk stalls or is full)
   keeps running: `boxed` tries again after 5 minutes, then later each time,
   and after 5 attempts not until someone uses the VM again. If a failed

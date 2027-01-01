@@ -589,6 +589,8 @@ func (w *Web) notAnswering(v VM, port int) string {
 			return fmt.Sprintf("%s is paused: it could not go to sleep. It resumes by itself within a minute or two; if it does not, restarting it boots it afresh.", v.Name)
 		case "unresponsive":
 			return fmt.Sprintf("%s is not responding. Restarting it boots it afresh.", v.Name)
+		case "stopped":
+			return fmt.Sprintf("%s is off. Restarting it turns it on again.", v.Name)
 		}
 	}
 	return fmt.Sprintf("%s is not answering on port %d.", v.Name, port)

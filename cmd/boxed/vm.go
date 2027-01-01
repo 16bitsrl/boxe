@@ -741,8 +741,9 @@ func (h *Hypervisor) Stop(v VM) error {
 		return err
 	}
 	h.run("systemctl", "stop", unit(v.Name))
-	if h.Running(v.Name) {
-		return fmt.Errorf("%s is still running", v.Name)
+	// Only once systemd says it ended: it may not answer.
+	if s := h.activeState(v.Name); s != "inactive" && s != "failed" {
+		return fmt.Errorf("%s is still running (%q)", v.Name, s)
 	}
 	h.run("systemctl", "reset-failed", unit(v.Name))
 	return nil

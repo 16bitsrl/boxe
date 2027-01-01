@@ -238,6 +238,9 @@ func (b *Box) reach(user, name string) (_ VM, _ string, err error) {
 	if err := b.wake(user, name); err != nil {
 		return VM{}, "", err
 	}
+	if b.hv.State(v.Name) == "stopped" {
+		return VM{}, "", b.offError(user, v)
+	}
 	hostKey, err := b.hv.hostKey(v.Name)
 	if err == nil {
 		err = b.still(user, v) // its key, not another VM's

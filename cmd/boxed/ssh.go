@@ -51,6 +51,7 @@ type Box struct {
 	sleepAfter time.Duration // an unused VM goes to sleep after this long; 0: never
 	actMu      sync.Mutex
 	frontMu    sync.Mutex           // one question to the front at a time (syncFront)
+	unsaved    map[string]string    // VM.Power that could not be recorded yet (recordPower); under mu
 	act        map[string]*activity // running VMs: how they are used (sleep.go)
 	changing   map[string]int       // VMs that boot, go to sleep or wake up now (change)
 
@@ -122,8 +123,8 @@ func (b *Box) admit(user, mem string) error {
 	}
 	total := mib
 	for _, v := range vms {
-		if b.hv.Sleeping(v.Name) {
-			continue // its memory is on disk
+		if b.hv.Sleeping(v.Name) || v.Power == powerStopped {
+			continue // its memory is on disk, or it has none
 		}
 		m, _ := memMiB(v.Mem)
 		total += m
@@ -181,6 +182,8 @@ func (b *Box) help(cmd string) string {
   SSH fork <name> [new-name]            copy a running VM with its memory: programs keep running
   SSH ttl <name> <2h|3d|off>            delete a VM by itself after a while
   SSH restart <name>                    power a VM off and on again (an admin: anyone's)
+  SSH stop <name>                       turn a VM off: it stays off until you restart it
+                                        (an admin: anyone's)
   SSH resize <name> --cpu N --mem SIZE  change a VM's CPUs or RAM: it restarts, its disk stays
                                         (an admin: anyone's)
   SSH sleep <name>                      put a VM to sleep now (it wakes up when you connect)
@@ -311,6 +314,8 @@ func (b *Box) run(w io.Writer, ask func(prompt string) (string, error), user, li
 		err = b.cmdCp(o, user, args[1:], true, agent)
 	case args[0] == "restart":
 		err = b.cmdRestart(o, user, args[1:])
+	case args[0] == "stop":
+		err = b.cmdStop(o, user, args[1:])
 	case args[0] == "resize":
 		err = b.cmdResize(o, user, args[1:])
 	case args[0] == "ttl":
@@ -974,25 +979,27 @@ func (b *Box) create(o output, user, name string, cpus int, mem string, srcName,
 			return hostErrorf("the host is short of disk space: ask an admin")
 		}
 	}
-	v := VM{Name: name, Owner: user, CPUs: cpus, Mem: mem, Image: image}
+	v := VM{Name: name, Owner: user, CPUs: cpus, Mem: mem, Image: image, Power: powerStarting}
 	if src != nil {
 		v.Egress = src.Egress
 	}
 	if ttl > 0 {
 		v.Expires = start.Add(ttl)
 	}
+	done := b.change(name) // before anyone can find it
 	if err := b.store.Insert(&v); err != nil {
+		done()
 		b.mu.Unlock()
 		return err
 	}
 	if src != nil {
 		if err := b.store.CopyAttachments(*src, v); err != nil {
 			b.store.Delete(name)
+			done()
 			b.mu.Unlock()
 			return err
 		}
 	}
-	done := b.change(name)
 	if fork {
 		saved, copied := b.change(src.Name), done // the source is paused while it is saved
 		done = func() { saved(); copied() }
@@ -1022,6 +1029,7 @@ func (b *Box) create(o output, user, name string, cpus int, mem string, srcName,
 		}
 		return hostErrorf("could not create the VM")
 	}
+	b.setPower(v, "")
 	b.booted(name) // nothing of a deleted VM that had its name
 	b.mu.Unlock()
 	if err := b.hv.WaitSSH(v, 30*time.Second); err != nil {
@@ -1129,19 +1137,30 @@ func (b *Box) resize(user string, admin bool, name string, cpus int, mem string)
 	if mib > oldMiB && b.limits.VMMem > 0 && mib > b.limits.VMMem {
 		return old, fmt.Errorf("at most %dG of RAM per VM", b.limits.VMMem/1024)
 	}
-	if mib > oldMiB || b.hv.Sleeping(old.Name) {
+	if mib > oldMiB || b.hv.Sleeping(old.Name) || old.Power == powerStopped {
 		if err := b.makeRoom(v); err != nil {
 			return old, err
 		}
 	}
 	defer b.change(v.Name)()
+	wasOff := old.Power == powerStopped // until the new size is recorded
+	if !wasOff {
+		if err := b.recordPower(v, powerStarting); err != nil {
+			log.Printf("%s: resize %s: %v", user, v.Name, err)
+			return old, hostErrorf("could not resize %s: it is as it was", v.Name)
+		}
+	}
 	if err := b.hv.Stop(old); err != nil {
 		log.Printf("%s: resize %s: %v", user, v.Name, err)
 		return old, hostErrorf("could not power off %s", v.Name)
 	}
-	if err := b.store.SetSize(v.Name, v.CPUs, v.Mem); err != nil {
+	if err := b.store.SetSize(v.Name, v.CPUs, v.Mem, powerStarting); err != nil {
 		log.Printf("%s: resize %s: %v", user, v.Name, err)
+		if wasOff {
+			return old, hostErrorf("could not resize %s: it is off, as it was", v.Name)
+		}
 		if b.hv.Start(old) == nil {
+			b.setPower(old, "")
 			return old, hostErrorf("could not resize %s: it is back as it was", v.Name)
 		}
 		return old, hostErrorf("could not resize %s: ssh %s restart %s", v.Name, b.name, v.Name)
@@ -1150,11 +1169,16 @@ func (b *Box) resize(user string, admin bool, name string, cpus int, mem string)
 		// Back as it was, if it can.
 		log.Printf("%s: resize %s to %d CPU, %s: %v", user, v.Name, v.CPUs, v.Mem, err)
 		b.hv.Stop(v)
-		if b.store.SetSize(old.Name, old.CPUs, old.Mem) == nil && b.hv.Start(old) == nil {
+		if wasOff && b.store.SetSize(old.Name, old.CPUs, old.Mem, powerStopped) == nil {
+			return old, hostErrorf("could not start %s with %d CPU, %s RAM: it is off, as it was", v.Name, v.CPUs, v.Mem)
+		}
+		if !wasOff && b.store.SetSize(old.Name, old.CPUs, old.Mem, powerStarting) == nil && b.hv.Start(old) == nil {
+			b.setPower(old, "")
 			return old, hostErrorf("could not start %s with %d CPU, %s RAM: it is back as it was", v.Name, v.CPUs, v.Mem)
 		}
 		return old, hostErrorf("could not start %s: ssh %s restart %s", v.Name, b.name, v.Name)
 	}
+	b.setPower(v, "")
 	b.booted(v.Name)
 	log.Printf("%s: resized %s from %d CPU, %s to %d CPU, %s%s", user, v.Name, old.CPUs, old.Mem, v.CPUs, v.Mem, whose(user, v, "is"))
 	return v, nil
@@ -1188,19 +1212,24 @@ func (b *Box) restart(user string, admin bool, name string) (VM, error) {
 	if err != nil {
 		return v, err
 	}
-	if b.hv.Sleeping(v.Name) {
+	if b.hv.Sleeping(v.Name) || v.Power == powerStopped {
 		if err := b.makeRoom(v); err != nil {
 			return v, err
 		}
 	}
 	defer b.change(v.Name)()
-	if err = b.hv.Stop(v); err == nil {
+	// Not turned off, if this does not end.
+	if err = b.recordPower(v, powerStarting); err == nil {
+		err = b.hv.Stop(v)
+	}
+	if err == nil {
 		err = b.hv.Start(v)
 	}
 	if err != nil {
 		log.Printf("%s: restart %s: %v", user, v.Name, err)
 		return v, hostErrorf("could not restart %s", v.Name)
 	}
+	b.setPower(v, "")
 	b.booted(v.Name)
 	log.Printf("%s: restarted %s%s", user, v.Name, whose(user, v, "is"))
 	return v, nil
@@ -1262,6 +1291,7 @@ func (b *Box) reap(now time.Time) {
 		b.mu.Lock()
 		// The ttl may have changed meanwhile, or the VM been replaced.
 		if cur, err := b.store.Get(v.Name); err == nil && cur.Index == v.Index && !cur.Expires.IsZero() && !cur.Expires.After(now) {
+			done := b.change(cur.Name)
 			if err := b.hv.Destroy(cur); err != nil {
 				log.Printf("%s: expired %s: %v", cur.Owner, cur.Name, err)
 			} else if err := b.store.Delete(cur.Name); err != nil {
@@ -1269,6 +1299,7 @@ func (b *Box) reap(now time.Time) {
 			} else {
 				log.Printf("%s: removed %s, its ttl ran out", cur.Owner, cur.Name)
 			}
+			done()
 		}
 		b.mu.Unlock()
 	}
@@ -1467,6 +1498,9 @@ func (b *Box) jump(user, host string, port uint32) (_ VM, _ net.Conn, _ gossh.Re
 	}
 	dst, err := b.hv.dial("tcp", net.JoinHostPort(v.IP(), strconv.Itoa(int(port))), 3*time.Second)
 	if err != nil {
+		if b.hv.State(name) == "stopped" {
+			err = b.offError(user, v)
+		}
 		return v, nil, gossh.ConnectionFailed, err
 	}
 	// Still the same VM once connected: it was not deleted in between, and
