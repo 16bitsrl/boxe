@@ -4,6 +4,33 @@ What changed in each release of boxe. Versions follow
 [semantic versioning](https://semver.org); until 1.0, a minor version may
 change how boxe is installed or run, and its notes say how to upgrade.
 
+## v0.11.0 (2027-01-01)
+
+- **VMs give back the RAM they free.** Memory that programs in a VM return
+  to its system goes back to the host, usually within seconds, and
+  `RAM USED` drops; before, a VM kept all it had ever touched until it
+  slept or restarted. Disk cache in the VM stays, and the RAM limits still
+  count what a VM was given. A VM already there needs one
+  `ssh boxe restart <name>`; waking up is not enough.
+- **A VM that woke up is no longer slow at first.** Memory it had not used
+  before it slept took about ten times longer to fill, and `sleep` right
+  after a wake took longer. Most VMs also wake up sooner (0.2 s instead of
+  0.4 on our host); one that holds a lot of memory takes longer, since all
+  of it is read back first (1.2 GB took about a second instead of 0.4).
+  The same goes for forks.
+- **One slow VM no longer holds up the others.** Web requests, SSH
+  connections and `exec` to a VM that is awake, and its integrations, used
+  to wait while another VM was restarting, waking up or being deleted.
+- **A VM whose kernel crashed shows as `unresponsive`** in `ls`, the panel
+  and `/healthz` after about 3 minutes. It used to show as `running`, often
+  with a CPU at 100%, because its hypervisor still answered. A VM that does
+  not answer is no longer put to sleep either: it would wake up the same.
+- The agent, the desktop and the terminal check again who may open them once
+  the VM is awake: access withdrawn in the meantime counts.
+- A snapshot of a sleeping VM that is not whole is refused instead of
+  restored, and a VM that died while going to sleep no longer boots behind
+  its own snapshot.
+
 ## v0.10.2 (2026-12-11)
 
 - The panel's main buttons move like the site's when you point at them.
