@@ -644,6 +644,11 @@ func (h *Hypervisor) start(v VM, restore bool) error {
 		// A hypervisor that died (the host's OOM killer) leaves its vsock
 		// socket behind, and the next one could not bind it.
 		props = append(props, "Restart=on-failure", "RestartSec=2", "ExecStartPre=/usr/bin/rm -f "+vsockPath(v.Name))
+		if h.SleepDir != "" {
+			// One that died once the VM was saved does not come back: the
+			// disk would move on from the saved memory.
+			props = append(props, "ExecCondition=/usr/bin/test ! -e "+filepath.Join(h.sleepDir(v.Name), sleepDone))
+		}
 	}
 	if h.StateDir != "" {
 		props = append(props, "TemporaryFileSystem="+h.StateDir+":ro",
@@ -690,7 +695,11 @@ func (h *Hypervisor) start(v VM, restore bool) error {
 			return err
 		}
 		args = append(args, "/usr/local/bin/cloud-hypervisor", "--api-socket", sock(v.Name),
-			"--restore", "source_url=file://"+h.sleepDir(v.Name)+",memory_restore_mode=copyonwrite,resume=false")
+			// copy and not copyonwrite: that one maps the saved memory, and
+			// each page the VM uses for the first time, or again after giving
+			// it back to the host (--balloon), is read from that file, about
+			// ten times slower. copy skips what was never used.
+			"--restore", "source_url=file://"+h.sleepDir(v.Name)+",memory_restore_mode=copy,resume=false")
 		return h.run("systemd-run", args...)
 	}
 	cmdline := h.cmdline(v)
@@ -702,6 +711,9 @@ func (h *Hypervisor) start(v VM, restore bool) error {
 		"path="+h.config(v.Name)+",image_type=raw,readonly=on",
 		"--cpus", fmt.Sprintf("boot=%d", v.CPUs),
 		"--memory", "size="+v.Mem,
+		// No memory taken from the guest: it only tells which pages it has
+		// freed, and the hypervisor gives them back to the host.
+		"--balloon", "size=0,free_page_reporting=on",
 		"--net", "tap="+t+",mac="+v.MAC(),
 		// The host talks to boxe-agent in the VM through it (see sleep.go).
 		"--vsock", "cid=3,socket="+vsockPath(v.Name),

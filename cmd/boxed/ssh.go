@@ -35,7 +35,7 @@ type Box struct {
 	store *Store
 	keys  *Keys
 	hv    *Hypervisor
-	mu    sync.RWMutex // serializes changes to VMs; jumps hold it for reading
+	mu    sync.RWMutex // serializes changes to VMs
 
 	staleMu sync.Mutex
 	stale   map[string]bool // VMs asleep when their owner's keys changed: whether Shelley restarts too
@@ -50,7 +50,9 @@ type Box struct {
 
 	sleepAfter time.Duration // an unused VM goes to sleep after this long; 0: never
 	actMu      sync.Mutex
+	frontMu    sync.Mutex           // one question to the front at a time (syncFront)
 	act        map[string]*activity // running VMs: how they are used (sleep.go)
+	changing   map[string]int       // VMs that boot, go to sleep or wake up now (change)
 
 	llm *Gateway // nil: no LLM gateway
 
@@ -990,6 +992,11 @@ func (b *Box) create(o output, user, name string, cpus int, mem string, srcName,
 			return err
 		}
 	}
+	done := b.change(name)
+	if fork {
+		saved, copied := b.change(src.Name), done // the source is paused while it is saved
+		done = func() { saved(); copied() }
+	}
 	var err error
 	if fork {
 		err = b.hv.Fork(*src, v, b.keys.AuthorizedKeys(user))
@@ -998,6 +1005,7 @@ func (b *Box) create(o output, user, name string, cpus int, mem string, srcName,
 	} else {
 		err = b.hv.Create(v, image, b.keys.AuthorizedKeys(user))
 	}
+	done()
 	if err != nil {
 		log.Printf("%s: create %s: %v", user, name, err)
 		if errors.Is(err, errLeftBehind) {
@@ -1014,6 +1022,7 @@ func (b *Box) create(o output, user, name string, cpus int, mem string, srcName,
 		}
 		return hostErrorf("could not create the VM")
 	}
+	b.booted(name) // nothing of a deleted VM that had its name
 	b.mu.Unlock()
 	if err := b.hv.WaitSSH(v, 30*time.Second); err != nil {
 		return err
@@ -1125,6 +1134,7 @@ func (b *Box) resize(user string, admin bool, name string, cpus int, mem string)
 			return old, err
 		}
 	}
+	defer b.change(v.Name)()
 	if err := b.hv.Stop(old); err != nil {
 		log.Printf("%s: resize %s: %v", user, v.Name, err)
 		return old, hostErrorf("could not power off %s", v.Name)
@@ -1183,6 +1193,7 @@ func (b *Box) restart(user string, admin bool, name string) (VM, error) {
 			return v, err
 		}
 	}
+	defer b.change(v.Name)()
 	if err = b.hv.Stop(v); err == nil {
 		err = b.hv.Start(v)
 	}
@@ -1292,6 +1303,7 @@ func (b *Box) remove(user string, admin bool, name string) (VM, error) {
 	if err != nil {
 		return v, err
 	}
+	defer b.change(v.Name)()
 	if err := b.hv.Destroy(v); err != nil {
 		log.Printf("%s: rm %s: %v", user, v.Name, err)
 		return v, hostErrorf("could not delete the VM")
@@ -1411,11 +1423,10 @@ func (b *Box) directTCPIP(srv *ssh.Server, conn *gossh.ServerConn, newChan gossh
 	ch, reqs, err := newChan.Accept()
 	if err != nil {
 		dst.Close()
+		b.busy(v.Name, -1)
 		return
 	}
 	go gossh.DiscardRequests(reqs)
-	// An open connection keeps the VM awake.
-	b.busy(v.Name, 1)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -1437,25 +1448,43 @@ func (b *Box) directTCPIP(srv *ssh.Server, conn *gossh.ServerConn, newChan gossh
 }
 
 // jump connects user to port of their VM host (<vm>.<suffix>), waking it
-// up first; on failure, why, as SSH says it.
-func (b *Box) jump(user, host string, port uint32) (VM, net.Conn, gossh.RejectionReason, error) {
+// up first; on failure, why, as SSH says it. An open connection keeps the
+// VM awake: it is counted, and the caller counts it out (busy -1).
+func (b *Box) jump(user, host string, port uint32) (_ VM, _ net.Conn, _ gossh.RejectionReason, err error) {
 	name := strings.TrimSuffix(host, "."+b.hv.SSHSuffix)
-	if err := b.wake(user, name); err != nil {
-		return VM{}, nil, gossh.ConnectionFailed, err
-	}
-	// Look up and connect under the lock: the VM cannot be deleted and its
-	// address given to someone else's VM in between.
-	b.mu.RLock()
-	defer b.mu.RUnlock()
 	v, err := b.usable(user, name)
 	if err != nil {
 		return v, nil, gossh.Prohibited, err
+	}
+	b.busy(name, 1)
+	defer func() {
+		if err != nil {
+			b.busy(name, -1)
+		}
+	}()
+	if err := b.wake(user, name); err != nil {
+		return VM{}, nil, gossh.ConnectionFailed, err
 	}
 	dst, err := b.hv.dial("tcp", net.JoinHostPort(v.IP(), strconv.Itoa(int(port))), 3*time.Second)
 	if err != nil {
 		return v, nil, gossh.ConnectionFailed, err
 	}
+	// Still the same VM once connected: it was not deleted in between, and
+	// its address given to someone else's. Not under b.mu: see change.
+	if err := b.still(user, v); err != nil {
+		dst.Close()
+		return v, nil, gossh.Prohibited, err
+	}
 	return v, dst, 0, nil
+}
+
+// still checks that user may use v, and that v is still there.
+func (b *Box) still(user string, v VM) error {
+	cur, err := b.usable(user, v.Name)
+	if err == nil && !cur.same(v) {
+		err = fmt.Errorf("%s changed meanwhile: try again", v.Name)
+	}
+	return err
 }
 
 // problems lists what needs an admin, for /healthz: no names or details,

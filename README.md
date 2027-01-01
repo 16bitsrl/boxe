@@ -95,8 +95,8 @@ before you trust it with anything.
 - **Sleep**: with `-sleep-after`, a VM nobody uses (no SSH or web connection,
   little CPU and network) goes to sleep: Cloud Hypervisor saves its memory to
   `-sleep-dir` and exits, freeing RAM and CPU. The next `ssh <vm>.boxe` or web
-  request wakes it up where it was, in about half a second: the memory is
-  mapped copy-on-write and read from disk as the VM touches it. Cron jobs
+  request wakes it up where it was, in about half a second: the memory it
+  was using is read back from disk, about a second per GB. Cron jobs
   and systemd timers still run: before the VM goes to sleep, `boxe-agent`
   tells `boxed` what is scheduled in it, and `boxed` wakes it up a minute
   before the next job and puts it back to sleep a couple of minutes after.
@@ -286,10 +286,11 @@ Add `--json` to a VM command for output a program can read: `ls` and
 `{"error": "..."}`.
 
 `ls` shows what each VM uses: CPU over the last minute (100% is one core),
-the RAM it takes on the host (the memory the VM has touched, which grows up
-to its RAM) and the space its disk takes in the pool. The RAM includes what
-the VM's own system keeps as disk cache: it is taken on the host all the
-same, and a running VM does not give it back. To see what programs use,
+the RAM it takes on the host and the space its disk takes in the pool.
+Memory that programs in the VM return to its system goes back to the host,
+usually within seconds (a VM started before v0.11.0 does it from its next `restart`; waking up is
+not enough). What the VM's own system keeps as disk cache does not: it is
+taken on the host all the same. To see what programs use,
 run `free -h` in the VM; a VM that needs less RAM than it has can be
 given less with `resize`.
 
@@ -753,9 +754,12 @@ Cloudflare, and nothing listens on the internet.
   keeps running: `boxed` tries again after 5 minutes, then later each time,
   and after 5 attempts not until someone uses the VM again. If a failed
   attempt leaves it paused, `boxed` resumes it within a minute; until then it
-  shows as `paused` in `ssh boxe ls`. A VM whose hypervisor stops answering
-  shows as `unresponsive`: `ssh boxe restart <name>` boots it afresh. Both
-  show in `/healthz`.
+  shows as `paused` in `ssh boxe ls`.
+- **A VM that stops answering** (its kernel crashed, or its hypervisor is
+  stuck) is not put to sleep, and shows as `unresponsive` after about 3
+  minutes: `ssh boxe restart <name>` boots it afresh. `boxed` checks this
+  only with `-sleep-dir`. `paused` and
+  `unresponsive` VMs show in `/healthz`.
 
 ## License
 

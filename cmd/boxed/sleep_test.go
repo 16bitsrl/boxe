@@ -2,11 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -79,7 +85,7 @@ func TestWakeRestores(t *testing.T) {
 			run = c
 		}
 	}
-	for _, want := range []string{"--restore source_url=file://" + h.sleepDir("test") + ",memory_restore_mode=copyonwrite,resume=false",
+	for _, want := range []string{"--restore source_url=file://" + h.sleepDir("test") + ",memory_restore_mode=copy,resume=false",
 		"-p User=", "-p NoNewPrivileges=yes"} {
 		if !strings.Contains(run, want) && !(want == "-p User=" && h.VMUser == "") {
 			t.Errorf("systemd-run lacks %q:\n%s", want, run)
@@ -94,6 +100,18 @@ func TestWakeRestores(t *testing.T) {
 	}
 	if s := h.State("test"); s != "running" {
 		t.Errorf("state %q", s)
+	}
+}
+
+// Waking reads the saved memory back first: a VM with a lot of it, on a slow
+// disk, gets longer.
+func TestWakeTimeoutGrowsWithRAM(t *testing.T) {
+	small, big := wakeTimeout(VM{Mem: "1G"}), wakeTimeout(VM{Mem: "32G"})
+	if small < 30*time.Second || small > time.Minute {
+		t.Errorf("1G: %s", small)
+	}
+	if big < 2*time.Minute || big > 5*time.Minute {
+		t.Errorf("32G: %s", big)
 	}
 }
 
@@ -871,6 +889,89 @@ func TestUnresponsiveVMShows(t *testing.T) {
 	}
 }
 
+// A VM whose kernel crashed keeps its hypervisor answering, and may use a
+// whole CPU forever: it shows as unresponsive too, and is not put to sleep,
+// which would save the crash.
+func TestCrashedGuestShows(t *testing.T) {
+	c := newCLI(t, "alice")
+	b, f := c.box, c.host
+	b.sleepAfter = 30 * time.Minute
+	c.must("alice", "new crashed")
+	v, _ := b.store.Get("crashed")
+	hang := func(agent, ssh bool) {
+		f.mu.Lock()
+		f.hung["crashed"], f.hung[v.IP()+":22"] = agent, ssh
+		f.mu.Unlock()
+	}
+	now := time.Now()
+	check := func(times int) string {
+		for range times {
+			now = now.Add(time.Minute)
+			b.sleepIdle(now)
+		}
+		var list []vmJSON
+		c.json("alice", "ls --json", &list)
+		return list[0].State
+	}
+	// One of the two is enough: an older image has no agent, and a user may
+	// have stopped sshd.
+	hang(true, false)
+	if s := check(5); s != "running" {
+		t.Errorf("state %q with sshd answering, want running", s)
+	}
+	hang(false, true)
+	if s := check(5); s != "running" {
+		t.Errorf("state %q with boxe-agent answering, want running", s)
+	}
+	hang(true, true)
+	if s := check(noAnswerChecks - 1); s != "running" {
+		t.Errorf("state %q after %d checks missed, want running", s, noAnswerChecks-1)
+	}
+	if s := check(1); s != "unresponsive" {
+		t.Errorf("state %q, want unresponsive", s)
+	}
+	if s := check(60); s != "unresponsive" {
+		t.Errorf("state %q after an hour, want unresponsive", s)
+	}
+	// Cloud Hypervisor v55 keeps something open for every vsock connection
+	// a hung VM never answers: few of them.
+	tries := 0
+	f.mu.Lock()
+	for _, a := range f.agent {
+		if a == "crashed silent" {
+			tries++
+		}
+	}
+	f.mu.Unlock()
+	if tries > 12 { // 5 with sshd answering, 3 before it shows, 2 an hour
+		t.Errorf("%d connections to the agent of a hung VM", tries)
+	}
+	// Only boxe-agent comes back: asked now and then, it is noticed.
+	hang(false, true)
+	if s := check(agentRetry); s != "running" {
+		t.Errorf("state %q with boxe-agent back, want running", s)
+	}
+	hang(true, true)
+	check(noAnswerChecks)
+	if p := strings.Join(b.problems(), "; "); !strings.Contains(p, "1 VM unresponsive") {
+		t.Errorf("health does not tell: %q", p)
+	}
+	hang(false, false)
+	if s := check(1); s != "running" {
+		t.Errorf("state %q once it answers again, want running", s)
+	}
+	// A restart starts counting afresh (by the real clock, which is behind).
+	b.sleepAfter = 0
+	hang(true, true)
+	check(noAnswerChecks)
+	hang(false, false)
+	c.must("alice", "restart crashed")
+	hang(true, true)
+	if s := check(1); s != "running" {
+		t.Errorf("state %q right after a restart, want running", s)
+	}
+}
+
 // A boxed that stopped after the snapshot was whole and before the
 // hypervisor ended leaves a VM that is saved and paused: the next boxed
 // ends its hypervisor, and it sleeps.
@@ -955,5 +1056,464 @@ func TestBoxedWakesTheVMsKeptAwake(t *testing.T) {
 	}
 	if s := c.box.hv.State("other"); s != "sleeping" {
 		t.Errorf("the other VM is %s", s)
+	}
+}
+
+// hang makes name, with its hypervisor at work, take connections and never
+// answer, as a VM whose kernel crashed.
+func (c *cli) hang(name string) VM {
+	v, err := c.box.store.Get(name)
+	if err != nil {
+		panic(err)
+	}
+	c.host.mu.Lock()
+	c.host.hung[name], c.host.hung[v.IP()+":22"] = true, true
+	c.host.mu.Unlock()
+	return v
+}
+
+// A VM that hangs is never saved, from the first answer it misses: it would
+// wake up hung. Not when idle, nor to make room, nor by hand.
+func TestHungVMIsNotPutToSleep(t *testing.T) {
+	saved := func(c *cli) bool { return c.host.ran(chCmd("hung", "pause")) || c.box.hv.Sleeping("hung") }
+	t.Run("idle", func(t *testing.T) {
+		c := newCLI(t, "alice")
+		c.box.sleepAfter = 30 * time.Minute
+		c.must("alice", "new hung")
+		now := time.Now()
+		for i := range 40 {
+			if i == 29 {
+				c.hang("hung")
+			}
+			c.box.sleepIdle(now.Add(time.Duration(i) * time.Minute))
+		}
+		if saved(c) {
+			t.Error("saved a hung VM")
+		}
+	})
+	for name, limits := range map[string]Limits{"quota": {UserMem: 2048}, "host": {HostMem: 2048}} {
+		for _, checks := range []int{0, 1, noAnswerChecks} {
+			t.Run(fmt.Sprintf("%s after %d checks", name, checks), func(t *testing.T) {
+				c := newCLI(t, "alice")
+				c.must("alice", "new hung --mem 2G")
+				c.must("alice", "new other --mem 2G")
+				c.must("alice", "sleep other")
+				c.hang("hung")
+				for i := range checks {
+					c.box.sleepIdle(time.Now().Add(time.Duration(i) * time.Minute))
+				}
+				c.box.actMu.Lock()
+				c.box.activityOf("hung", time.Now()).last = time.Now().Add(-time.Hour)
+				c.box.actMu.Unlock()
+				c.box.limits = limits
+				if _, _, ok := c.run("alice", "wake other"); ok || saved(c) {
+					t.Errorf("woke other %v, saved the hung VM %v", ok, saved(c))
+				}
+			})
+		}
+	}
+	t.Run("by hand", func(t *testing.T) {
+		c := newCLI(t, "alice")
+		c.must("alice", "new hung")
+		c.hang("hung")
+		out, errOut, ok := c.run("alice", "sleep hung")
+		if ok || saved(c) || !strings.Contains(out+errOut, "restart hung") {
+			t.Errorf("sleep %v, saved %v, %q: want a refusal that says to restart it", ok, saved(c), out+errOut)
+		}
+	})
+}
+
+// While a VM takes long to wake up (a lot of memory, a slow disk), the
+// others are reached as usual, on the web and over SSH.
+func TestSlowWakeHoldsUpOnlyItself(t *testing.T) {
+	c := newCLI(t, "alice")
+	b, f := c.box, c.host
+	c.must("alice", "new slow")
+	c.must("alice", "new other")
+	c.must("alice", "sleep slow")
+	slow, _ := b.store.Get("slow")
+	other, _ := b.store.Get("other")
+	restoring, finish := make(chan struct{}), make(chan struct{})
+	b.hv.Exec = func(d time.Duration, name string, args ...string) ([]byte, error) {
+		if name == "systemd-run" {
+			close(restoring)
+			<-finish
+		}
+		return f.exec(d, name, args...)
+	}
+	woken := make(chan error, 2)
+	go func() { woken <- b.wakeVM(slow) }()
+	<-restoring
+	go func() { woken <- b.wakeVM(slow) }() // waits for the first
+	reached := make(chan error, 3)
+	go func() { reached <- b.wakeVM(other) }()
+	go func() {
+		_, conn, _, err := b.jump("alice", "other.boxe", 22)
+		if err == nil {
+			conn.Close()
+		}
+		reached <- err
+	}()
+	go func() { _, _, err := b.reach("alice", "other"); reached <- err }()
+	for range 3 {
+		select {
+		case err := <-reached:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("another VM waits for the slow one")
+		}
+	}
+	select {
+	case <-woken:
+		t.Error("the slow VM was reached before it was awake")
+	default:
+	}
+	close(finish)
+	for range 2 {
+		if err := <-woken; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A VM reached while another one is looking for room is in use: it stays
+// awake, although it was unused when the other one started looking.
+func TestRoomIsNotMadeWithAVMJustReached(t *testing.T) {
+	c := newCLI(t, "alice")
+	b, f := c.box, c.host
+	c.must("alice", "new used --mem 2G")
+	c.must("alice", "new other --mem 2G")
+	c.must("alice", "sleep other")
+	used, _ := b.store.Get("used")
+	b.limits = Limits{UserMem: 2048}
+	dial := b.hv.Dial
+	reached := false
+	b.hv.Dial = func(network, addr string, d time.Duration) (net.Conn, error) {
+		if network == "unix" && !reached { // what is scheduled in used: it was picked
+			reached = true
+			b.busy("used", 1) // as the web does
+			if err := b.wakeVM(used); err != nil {
+				t.Error(err)
+			}
+		}
+		return dial(network, addr, d)
+	}
+	if _, _, ok := c.run("alice", "wake other"); ok || !reached {
+		t.Errorf("woke other %v, reached used %v", ok, reached)
+	}
+	if f.ran(chCmd("used", "pause")) {
+		t.Error("put to sleep a VM someone just reached")
+	}
+}
+
+// A VM someone is still connecting to is in use already, although the
+// connection is not open yet.
+func TestRoomIsNotMadeWithAVMBeingReached(t *testing.T) {
+	c := newCLI(t, "alice")
+	b, f := c.box, c.host
+	c.must("alice", "new used --mem 2G")
+	c.must("alice", "new other --mem 2G")
+	c.must("alice", "sleep other")
+	used, _ := b.store.Get("used")
+	b.limits = Limits{UserMem: 2048}
+	dial := b.hv.Dial
+	dialing, goOn := make(chan struct{}), make(chan struct{})
+	b.hv.Dial = func(network, addr string, d time.Duration) (net.Conn, error) {
+		if addr == used.IP()+":3000" {
+			close(dialing)
+			<-goOn
+		}
+		return dial(network, addr, d)
+	}
+	jumped := make(chan error, 1)
+	go func() {
+		_, conn, _, err := b.jump("alice", "used.boxe", 3000)
+		if err == nil {
+			conn.Close()
+		}
+		jumped <- err
+	}()
+	<-dialing
+	if _, _, ok := c.run("alice", "wake other"); ok || f.ran(chCmd("used", "pause")) {
+		t.Errorf("woke other %v, saved used %v", ok, f.ran(chCmd("used", "pause")))
+	}
+	close(goOn)
+	if err := <-jumped; err != nil {
+		t.Error(err)
+	}
+	// Unused again: it makes room.
+	b.busy("used", -1)
+	c.must("alice", "wake other")
+}
+
+// Connections that outlive a sleep stay counted: closing them later does not
+// make the VM look used forever, or unused while someone else is there.
+func TestConnectionsOutliveASleep(t *testing.T) {
+	c := newCLI(t, "alice")
+	b := c.box
+	c.must("alice", "new test")
+	b.busy("test", 1)
+	c.must("alice", "sleep test")
+	b.sleepIdle(time.Now())
+	c.must("alice", "wake test")
+	b.busy("test", -1)
+	b.actMu.Lock()
+	defer b.actMu.Unlock()
+	if a := b.act["test"]; !a.unused() {
+		t.Errorf("%d connections, want none", a.conns)
+	}
+}
+
+// Only a VM that runs is a reason to delete its snapshot: a hypervisor in
+// any other state has nothing else to go on with.
+func TestWakeKeepsTheSnapshotOfAnUnknownState(t *testing.T) {
+	h, f := newFakeHypervisor(t)
+	v := runningVM(t, h, "test")
+	if err := h.Sleep(v); err != nil {
+		t.Fatal(err)
+	}
+	f.running[unit("test")] = true
+	h.Exec = func(d time.Duration, name string, args ...string) ([]byte, error) {
+		if name == "ch-remote" && args[2] == "info" {
+			return []byte(`{"state":"Created"}`), nil
+		}
+		return f.exec(d, name, args...)
+	}
+	if err := h.Wake(v); err == nil {
+		t.Error("no error")
+	}
+	if !h.Sleeping("test") {
+		t.Error("deleted the only copy of the VM's memory")
+	}
+}
+
+// A snapshot shorter than the VM's memory (a copy cut short) is not
+// restored: the hypervisor would take what is missing as zeroes.
+func TestTruncatedSnapshotIsNotRestored(t *testing.T) {
+	h, f := newFakeHypervisor(t)
+	v := runningVM(t, h, "test")
+	if err := h.Sleep(v); err != nil {
+		t.Fatal(err)
+	}
+	mem := filepath.Join(h.sleepDir("test"), "memory-ranges")
+	if err := os.Truncate(mem, 1<<30-4096); err != nil {
+		t.Fatal(err)
+	}
+	f.cmds = nil
+	if err := h.Wake(v); err == nil {
+		t.Error("restored a truncated snapshot")
+	}
+	if f.ran("systemd-run") || !h.Sleeping("test") || !exists(mem) {
+		t.Error("the snapshot was used or deleted")
+	}
+	// Nor through a link to something else of the right size.
+	os.Rename(mem, mem+".real")
+	os.Truncate(mem+".real", 1<<30)
+	os.Symlink(mem+".real", mem)
+	if err := h.Wake(v); err == nil {
+		t.Error("followed a link in the sleep directory")
+	}
+}
+
+// A hypervisor that dies right after the VM was saved does not boot it: the
+// disk would move on, and the next wake would restore older memory over it.
+// If it did all the same, the running VM is the one that counts.
+func TestSavedVMIsNotBooted(t *testing.T) {
+	h, f := newFakeHypervisor(t)
+	v := runningVM(t, h, "test")
+	if want := "-p ExecCondition=/usr/bin/test ! -e " + filepath.Join(h.sleepDir("test"), sleepDone); !strings.Contains(strings.Join(f.cmds, "\n"), want) {
+		t.Errorf("the unit lacks %q", want)
+	}
+	if err := h.Sleep(v); err != nil {
+		t.Fatal(err)
+	}
+	f.running[unit("test")] = true
+	delete(f.paused, unit("test"))
+	f.cmds = nil
+	if err := h.Wake(v); err != nil {
+		t.Fatal(err)
+	}
+	if f.ran("systemctl stop") || f.ran("systemd-run") {
+		t.Error("replaced a running VM with its older memory")
+	}
+	if h.Sleeping("test") {
+		t.Error("the stale snapshot is still there")
+	}
+}
+
+// Whether a VM is unresponsive is about its current run: a check that
+// started before a restart says nothing of the VM after it.
+func TestCheckDoesNotOutliveARestart(t *testing.T) {
+	c := newCLI(t, "alice")
+	b := c.box
+	c.must("alice", "new test")
+	c.hang("test")
+	now := time.Now()
+	for i := range noAnswerChecks - 1 {
+		b.sleepIdle(now.Add(time.Duration(i) * time.Minute))
+	}
+	dial := b.hv.Dial
+	b.hv.Dial = func(network, addr string, d time.Duration) (net.Conn, error) {
+		if network == "tcp" {
+			b.booted("test")
+		}
+		return dial(network, addr, d)
+	}
+	b.sleepIdle(now.Add(5 * time.Minute))
+	b.actMu.Lock()
+	defer b.actMu.Unlock()
+	if a := b.act["test"]; a.health != "" || a.noAnswer != 0 {
+		t.Errorf("health %q, %d missed after a restart", a.health, a.noAnswer)
+	}
+}
+
+// A VM that takes the name of a deleted one starts afresh.
+func TestNewVMDoesNotInheritHealth(t *testing.T) {
+	c := newCLI(t, "alice")
+	b := c.box
+	c.must("alice", "new test")
+	v := c.hang("test")
+	for i := range noAnswerChecks {
+		b.sleepIdle(time.Now().Add(time.Duration(i) * time.Minute))
+	}
+	c.must("alice", "rm test")
+	c.host.mu.Lock()
+	delete(c.host.hung, "test")
+	delete(c.host.hung, v.IP()+":22")
+	c.host.mu.Unlock()
+	c.must("alice", "new test")
+	if s := b.vmState("test"); s != "running" {
+		t.Errorf("a new VM is %q", s)
+	}
+}
+
+// Waking waits as long as the VM's RAM takes, and no single question to the
+// hypervisor outlasts that.
+func TestWakeWaitsForTheRAM(t *testing.T) {
+	h, f := newFakeHypervisor(t)
+	v := runningVM(t, h, "test")
+	if err := h.Sleep(v); err != nil {
+		t.Fatal(err)
+	}
+	defer func(d time.Duration) { wakeMin = d }(wakeMin)
+	wakeMin = 0
+	v.Mem = "256M" // 1.28 s
+	start := time.Now()
+	h.Exec = func(d time.Duration, name string, args ...string) ([]byte, error) {
+		if name == "ch-remote" && args[2] == "info" {
+			if d > wakeTimeout(v) {
+				t.Errorf("info may take %s, the whole wake %s", d, wakeTimeout(v))
+			}
+			if time.Since(start) < 300*time.Millisecond {
+				return nil, errors.New("busy")
+			}
+		}
+		return f.exec(d, name, args...)
+	}
+	if err := h.Wake(v); err != nil {
+		t.Error(err)
+	}
+}
+
+// Two questions to the front at the same time: the older answer, if it
+// comes last, does not undo the newer one.
+func TestOldFrontAnswerDoesNotCount(t *testing.T) {
+	c := newCLI(t, "alice")
+	b := c.box
+	c.must("alice", "new test")
+	dir, err := os.MkdirTemp("", "bx") // Unix socket paths are short
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ln, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, answer := make(chan struct{}), make(chan struct{})
+	var n atomic.Int32
+	srv := &http.Server{Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			close(asked)
+			<-answer
+			io.WriteString(rw, `{}`) // from before someone connected
+			return
+		}
+		io.WriteString(rw, `{"test":1}`)
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	b.front = &frontClient{sock: ln.Addr().String()}
+	var wg sync.WaitGroup
+	wg.Go(func() { b.syncFront(time.Now()) })
+	<-asked
+	wg.Go(func() { b.syncFront(time.Now()) })
+	time.Sleep(200 * time.Millisecond)
+	close(answer)
+	wg.Wait()
+	b.actMu.Lock()
+	defer b.actMu.Unlock()
+	if b.act["test"].unused() {
+		t.Error("the open connection is not counted")
+	}
+}
+
+// A VM used and left while another one looks for room in the host's RAM was
+// just used: it stays awake.
+func TestHostRoomSparesAVMJustUsed(t *testing.T) {
+	c := newCLI(t, "alice")
+	b, f := c.box, c.host
+	c.must("alice", "new used --mem 2G")
+	c.must("alice", "new other --mem 2G")
+	c.must("alice", "sleep other")
+	b.limits = Limits{HostMem: 2048}
+	b.actMu.Lock()
+	b.activityOf("used", time.Now()).last = time.Now().Add(-time.Hour)
+	b.actMu.Unlock()
+	dial := b.hv.Dial
+	b.hv.Dial = func(network, addr string, d time.Duration) (net.Conn, error) {
+		if network == "unix" { // what is scheduled in used: it was picked
+			b.busy("used", 1)
+			b.busy("used", -1)
+		}
+		return dial(network, addr, d)
+	}
+	if _, _, ok := c.run("alice", "wake other"); ok || f.ran(chCmd("used", "pause")) {
+		t.Errorf("woke other %v, saved used %v", ok, f.ran(chCmd("used", "pause")))
+	}
+}
+
+// Who connects to the source of a fork while it is paused waits for it to
+// run again.
+func TestForkSourceIsReachedOnceItRuns(t *testing.T) {
+	c := newCLI(t, "alice")
+	b, f := c.box, c.host
+	c.must("alice", "new src")
+	dial := b.hv.Dial
+	b.hv.Dial = func(network, addr string, d time.Duration) (net.Conn, error) {
+		if strings.HasSuffix(addr, ":3000") && f.isPaused("src") {
+			return nil, errors.New("i/o timeout")
+		}
+		return dial(network, addr, d)
+	}
+	jumped := make(chan error, 1)
+	b.hv.Exec = func(d time.Duration, name string, args ...string) ([]byte, error) {
+		if name == "ch-remote" && args[2] == "snapshot" {
+			go func() {
+				_, conn, _, err := b.jump("alice", "src.boxe", 3000)
+				if err == nil {
+					conn.Close()
+				}
+				jumped <- err
+			}()
+			time.Sleep(200 * time.Millisecond)
+		}
+		return f.exec(d, name, args...)
+	}
+	c.must("alice", "fork src copy")
+	if err := <-jumped; err != nil {
+		t.Error(err)
 	}
 }

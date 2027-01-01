@@ -35,7 +35,6 @@ type Web struct {
 	cfg    WebConfig
 	store  *Store
 	vmAddr func(v VM, port int) string
-	vmLock *sync.RWMutex // Box.mu: VMs do not change while a connection to one opens
 	now    func() time.Time
 	health func() []string              // problems for /healthz; nil: always ok
 	wake   func(v VM) error             // wakes v if it sleeps; nil: VMs never sleep
@@ -230,7 +229,8 @@ func (w *Web) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "There is no VM named "+name+".", http.StatusNotFound)
 		return
 	}
-	if port == agentWebPort || port == desktopWebPort || port == termWebPort {
+	shell := port == agentWebPort || port == desktopWebPort || port == termWebPort
+	if shell {
 		// The agent, the desktop and the terminal are a shell in the VM: for its owner
 		// and the members with access only. VM pages are same-site, so one
 		// of them could otherwise post to them, or open a WebSocket, with
@@ -249,15 +249,20 @@ func (w *Web) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if w.busy != nil {
+		w.busy(v.Name, 1) // before the wake: it does not go to sleep in between
+		defer w.busy(v.Name, -1)
+	}
 	if w.wake != nil {
 		if err := w.wake(v); err != nil {
 			http.Error(rw, err.Error()+".", http.StatusBadGateway)
 			return
 		}
-	}
-	if w.busy != nil {
-		w.busy(v.Name, 1)
-		defer w.busy(v.Name, -1)
+		// Waking takes a while: access may have been withdrawn.
+		if shell && !w.mayUse(v, email) {
+			http.Error(rw, "You no longer have access to "+v.Name+".", http.StatusForbidden)
+			return
+		}
 	}
 	if port == termWebPort {
 		w.terminal(rw, r, v, email)
@@ -589,19 +594,20 @@ func (w *Web) notAnswering(v VM, port int) string {
 	return fmt.Sprintf("%s is not answering on port %d.", v.Name, port)
 }
 
-// dialVM connects only while v is still the VM at this address, as the SSH
-// jump does: a VM deleted meanwhile may have passed its address to another.
+// dialVM connects to v, and checks that it is still the VM at this address
+// once connected, as the SSH jump does: a VM deleted meanwhile may have
+// passed its address to another.
 func (w *Web) dialVM(ctx context.Context, v VM, network, addr string) (net.Conn, error) {
-	if w.vmLock != nil {
-		w.vmLock.RLock()
-		defer w.vmLock.RUnlock()
+	d := net.Dialer{Timeout: 3 * time.Second}
+	c, err := d.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
 	}
-	cur, err := w.store.Get(v.Name)
-	if err != nil || !cur.same(v) {
+	if cur, err := w.store.Get(v.Name); err != nil || !cur.same(v) {
+		c.Close()
 		return nil, fmt.Errorf("%s is gone", v.Name)
 	}
-	d := net.Dialer{Timeout: 3 * time.Second}
-	return d.DialContext(ctx, network, addr)
+	return c, nil
 }
 
 // rewrite is the request to the VM: the user's email in X-Box-Email, no

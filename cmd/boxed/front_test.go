@@ -111,7 +111,6 @@ func (s *split) startBackend() {
 	s.box = &Box{store: s.store, keys: s.keys, hv: s.hv, name: "boxe", front: &frontClient{sock: filepath.Join(s.dir, frontSock)}}
 	s.web = NewWeb(WebConfig{Domain: "boxe.example", Issuer: s.idp.URL, ClientID: "client", ClientSecret: "secret",
 		OrgID: testOrg, Secret: []byte("0123456789abcdef0123456789abcdef")}, s.store)
-	s.web.vmLock = &s.box.mu
 	s.web.busy = s.box.busy
 	s.web.ownerEmail = func(string) string { return "alice@example.com" }
 	s.web.vmAddr = func(VM, int) string { return s.vmWebAddr }
@@ -516,5 +515,31 @@ func TestSocketDirLeavesTheParentOpen(t *testing.T) {
 		if st, err := os.Stat(p); err != nil || st.Mode().Perm() != want {
 			t.Errorf("%s: %v %v, want %o", p, st.Mode().Perm(), err, want)
 		}
+	}
+}
+
+// A page of a VM that is awake opens while boxed is busy with another VM.
+func TestWebDoesNotWaitForOtherVMs(t *testing.T) {
+	s := newSplit(t)
+	if err := s.store.Insert(&VM{Name: "test", Owner: "alice", CPUs: 1, Mem: "1G"}); err != nil {
+		t.Fatal(err)
+	}
+	s.web.wake = s.box.wakeVM
+	cookies := s.login("test.boxe.example")
+	s.box.mu.Lock() // as a slow restart of another VM
+	defer s.box.mu.Unlock()
+	req, _ := http.NewRequest("GET", "http://"+s.webAddr+"/", nil)
+	req.Host = "test.boxe.example"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	res, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if b, _ := io.ReadAll(res.Body); !strings.Contains(string(b), "hello from") {
+		t.Errorf("%d %q", res.StatusCode, b)
 	}
 }

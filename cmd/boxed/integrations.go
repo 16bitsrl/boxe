@@ -376,7 +376,9 @@ func (b *Box) cmdEgress(o output, user string, args []string) error {
 	return nil
 }
 
-// caller is the VM at the source address of a request. Called with b.mu held.
+// caller is the VM at the source address of a request. Not under b.mu, which
+// what goes on with another VM may hold for long: the proxy checks that the
+// VM is still the one that opened the connection.
 func (b *Box) caller(remote string) (VM, error) {
 	ap, err := netip.ParseAddrPort(remote)
 	if err != nil {
@@ -408,9 +410,7 @@ func (p *Proxy) Serve(ln net.Listener) error {
 		// A connection is the VM that opened it: another VM that takes its
 		// address later is not served on it.
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			p.b.mu.RLock()
 			v, _ := p.b.caller(c.RemoteAddr().String())
-			p.b.mu.RUnlock()
 			return context.WithValue(ctx, connVMKey{}, v)
 		}}
 	return srv.Serve(ln)
@@ -430,8 +430,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		host = h
 	}
 	if host == gatewayIP() && r.URL.Path == "/ssh-keys" {
-		p.b.mu.RLock()
-		defer p.b.mu.RUnlock()
 		v, err := p.b.caller(r.RemoteAddr)
 		conn, _ := r.Context().Value(connVMKey{}).(VM)
 		if err != nil || !conn.same(v) || conn.Name != v.Name {
@@ -446,7 +444,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.forbid(w)
 		return
 	}
-	p.b.mu.RLock()
 	v, err := p.b.caller(r.RemoteAddr)
 	conn, _ := r.Context().Value(connVMKey{}).(VM)
 	var ig Integration
@@ -456,7 +453,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else if err == nil {
 		err = errNotFound
 	}
-	p.b.mu.RUnlock()
 	if err != nil {
 		if err != errNotFound {
 			log.Printf("integration %s for %s: %v", name, r.RemoteAddr, err)

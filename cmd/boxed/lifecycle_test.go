@@ -29,6 +29,7 @@ type fakeHost struct {
 	devDir     string
 	agent      []string                         // commands boxe-agent got, as "<vm> <command>"
 	noAgent    bool                             // VMs from an image without boxe-agent
+	hung       map[string]bool                  // VM name or its SSH address -> takes connections and never answers
 	agentErr   map[string]string                // command -> error boxe-agent answers
 	hangUp     map[string]int                   // "vm command" -> times boxe-agent hangs up without answering
 	schedule   map[string]string                // vm -> what boxe-agent answers to schedule, after ok
@@ -58,7 +59,18 @@ type fakeHost struct {
 // dial connects to a VM: every sshd answers at once, and boxe-agent behind
 // the vsock socket answers as the real one does.
 func (f *fakeHost) dial(network, addr string, _ time.Duration) (net.Conn, error) {
+	f.mu.Lock()
+	hung := f.hung[addr] || network == "unix" && f.hung[filepath.Base(filepath.Dir(addr))]
+	f.mu.Unlock()
 	c, s := net.Pipe()
+	if hung {
+		if network == "unix" {
+			f.mu.Lock()
+			f.agent = append(f.agent, filepath.Base(filepath.Dir(addr))+" silent")
+			f.mu.Unlock()
+		}
+		return silentConn{c}, nil
+	}
 	if network != "unix" {
 		f.mu.Lock()
 		hook := f.onSSH
@@ -108,6 +120,13 @@ func (f *fakeHost) dial(network, addr string, _ time.Duration) (net.Conn, error)
 	}()
 	return c, nil
 }
+
+// silentConn is a connection to a VM that hangs: nothing is ever read from
+// it, and its deadline passes at once to keep the tests fast.
+type silentConn struct{ net.Conn }
+
+func (silentConn) Read([]byte) (int, error)    { return 0, os.ErrDeadlineExceeded }
+func (silentConn) Write(b []byte) (int, error) { return len(b), nil }
 
 func (f *fakeHost) exec(d time.Duration, name string, args ...string) ([]byte, error) {
 	out, err := f.do(d, name, args...)
@@ -293,7 +312,8 @@ func (f *fakeHost) do(_ time.Duration, name string, args ...string) ([]byte, err
 			dir := strings.TrimPrefix(args[3], "file://")
 			os.WriteFile(filepath.Join(dir, "state.json"), []byte("{}"), 0o600)
 			os.WriteFile(filepath.Join(dir, "memory-ranges"), nil, 0o600)
-			os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"cpus":{"boot_vcpus":2},`+
+			os.Truncate(filepath.Join(dir, "memory-ranges"), 1<<30) // all holes: the RAM's size, no space
+			os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"cpus":{"boot_vcpus":2},"memory":{"size":1073741824},`+
 				`"disks":[{"id":"_disk0","path":"/dev/zd0"},{"id":"_disk1","path":"/old/config.tar","readonly":true}],`+
 				`"net":[{"id":"_net2","tap":"tap99","mac":"02:42:0a:2a:00:63"}],"vsock":{"cid":3,"socket":"/old.vsock"}}`), 0o600)
 			if f.onSave != nil {
@@ -336,7 +356,7 @@ func newFakeHypervisor(t *testing.T) (*Hypervisor, *fakeHost) {
 		t.Fatal(err)
 	}
 	f := &fakeHost{fail: map[string]bool{}, running: map[string]bool{}, failed: map[string]bool{}, paused: map[string]bool{}, cpu: map[string]int64{},
-		agentErr: map[string]string{}, schedule: map[string]string{}, hangUp: map[string]int{}, origin: map[string]string{}, timeout: map[string]int{}, devDir: t.TempDir()}
+		agentErr: map[string]string{}, schedule: map[string]string{}, hangUp: map[string]int{}, hung: map[string]bool{}, origin: map[string]string{}, timeout: map[string]int{}, devDir: t.TempDir()}
 	h := &Hypervisor{BaseSnapshot: "boxe/images/base@base", Dataset: "boxe/vms", Kernel: "vmlinux",
 		ConfigDir: t.TempDir(), SleepDir: t.TempDir(), StateDir: t.TempDir(), HostCA: ca, DevDir: f.devDir, Exec: f.exec, Dial: f.dial}
 	return h, f
@@ -440,7 +460,9 @@ func TestStartConfinesTheHypervisor(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"-p User=boxe-vm", "-p NoNewPrivileges=yes", "-p ProtectSystem=strict",
-		"-p MemoryMax=", "-p CPUQuota=200%", "-p Restart=on-failure", "--serial tty", "-p CapabilityBoundingSet=",
+		"-p MemoryMax=", "-p CPUQuota=200%",
+		// The guest gives the RAM it frees back to the host.
+		"--balloon size=0,free_page_reporting=on", "-p Restart=on-failure", "--serial tty", "-p CapabilityBoundingSet=",
 		// Stopping the unit (restart, rm, host shutdown) asks the VM to shut down first.
 		"-p ExecStop=/usr/local/sbin/boxed -power-off " + sock(v.Name), "-p TimeoutStopSec="} {
 		if !strings.Contains(run, want) {

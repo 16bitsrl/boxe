@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // team makes alice, bob and carol the members of c's team, each with a key.
@@ -239,5 +240,48 @@ func TestPanelAccess(t *testing.T) {
 	}
 	if code, page := pt.browser("member").page("/"); code != 200 || strings.Contains(page, "alice's") {
 		t.Errorf("alice's own list: %d\n%s", code, page)
+	}
+}
+
+// Access withdrawn while the VM wakes up is withdrawn: no shell opens.
+func TestWebAccessIsCheckedAfterTheWake(t *testing.T) {
+	wt := newWebTest(t)
+	wt.web.ownerEmail = func(u string) string { return map[string]string{"alice": "alice@example.com"}[u] }
+	wt.web.memberOf = func(email string) (string, bool) {
+		return map[string]string{"alice@example.com": "alice", "bob@example.com": "bob"}[email], false
+	}
+	v, _ := wt.web.store.Get("test")
+	if err := wt.web.store.Grant(v, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	b := wt.browser("bob")
+	if res := b.get("https://test--agent.boxe.example/", nil); res.StatusCode != 200 {
+		t.Fatalf("bob with access: %d", res.StatusCode)
+	}
+	wt.web.wake = func(v VM) error { _, err := wt.web.store.Revoke(v.Name, "bob"); return err }
+	wt.seen = nil
+	if res := b.get("https://test--agent.boxe.example/", nil); res.StatusCode != http.StatusForbidden || wt.seen != nil {
+		t.Errorf("status %d, reached the VM %v", res.StatusCode, wt.seen != nil)
+	}
+}
+
+// sshd in a VM gives up on the keys after 3 seconds: they come while boxed
+// is busy with another VM, or a member could not log in.
+func TestSSHKeysDoNotWaitForOtherVMs(t *testing.T) {
+	c := newCLI(t, "alice", "bob", "carol")
+	team(c)
+	c.must("alice", "new test") // 10.42.0.2
+	c.must("alice", "access test add bob")
+	_, client := serveProxy(t, testProxy(c))
+	c.box.mu.Lock() // as a slow restart of another VM
+	defer c.box.mu.Unlock()
+	client.Timeout = 3 * time.Second
+	res, err := client.Get("http://10.42.0.1/ssh-keys?user=boxedev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if b, _ := io.ReadAll(res.Body); !strings.Contains(string(b), "AAAAbob") {
+		t.Errorf("%d %q", res.StatusCode, b)
 	}
 }

@@ -237,7 +237,6 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		web.vmLock = &b.mu
 		web.health = b.problems
 		web.state = b.vmState
 		if *sleepDir != "" {

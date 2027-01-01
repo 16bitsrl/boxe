@@ -221,22 +221,27 @@ func (e exitStatus) Error() string { return "exit status " + strconv.Itoa(int(e)
 var execLine = regexp.MustCompile(`(?s)^\s*exec\s+(\S+)\s+(\S.*)$`)
 
 // reach wakes up the VM name, if user may use it, to run a command in it:
-// the VM and its own host key, read with the VM under the lock (a VM that
-// takes its name and address after it is deleted has another).
-func (b *Box) reach(user, name string) (VM, string, error) {
-	if _, err := b.usable(user, name); err != nil {
-		return VM{}, "", err
-	}
-	if err := b.wake(user, name); err != nil {
-		return VM{}, "", err
-	}
-	b.mu.RLock()
-	defer b.mu.RUnlock()
+// the VM and its own host key (a VM that takes its name and address after
+// it is deleted has another). The command keeps the VM awake: it is
+// counted, and the caller counts it out (busy -1).
+func (b *Box) reach(user, name string) (_ VM, _ string, err error) {
 	v, err := b.usable(user, name)
 	if err != nil {
 		return VM{}, "", err
 	}
+	b.busy(name, 1)
+	defer func() {
+		if err != nil {
+			b.busy(name, -1)
+		}
+	}()
+	if err := b.wake(user, name); err != nil {
+		return VM{}, "", err
+	}
 	hostKey, err := b.hv.hostKey(v.Name)
+	if err == nil {
+		err = b.still(user, v) // its key, not another VM's
+	}
 	return v, hostKey, err
 }
 
@@ -253,8 +258,6 @@ func (b *Box) cmdExec(w io.Writer, user, line string) error {
 	if err != nil {
 		return err
 	}
-	// Running a command is using the VM: it does not go to sleep meanwhile.
-	b.busy(v.Name, 1)
 	defer b.busy(v.Name, -1)
 	out, err := b.hv.inVMWithKey(v, hostKey, execTimeout, cmd)
 	var exit interface{ ExitCode() int }

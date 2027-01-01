@@ -158,9 +158,8 @@ func (b *Box) frontJump(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer dst.Close()
-	b.busy(v.Name, 0) // in use from now; the front counts it from then on
 	head := "HTTP/1.1 200 OK\r\n" + frontVMHeader + ": " + v.Name + "\r\nContent-Length: 0\r\n\r\n"
-	if err := handOff(rw, []byte(head), dst); err != nil {
+	if err := handOff(rw, []byte(head), dst, func() { b.busy(v.Name, -1) }); err != nil {
 		log.Printf("%s: jump to %s: %v", j.User, v.Name, err)
 	}
 }
@@ -170,8 +169,15 @@ func (b *Box) frontJump(rw http.ResponseWriter, r *http.Request) {
 // close here. A copy of it stays open until the front says it has it
 // (it closes the request's connection) or for handOffWait: on macOS a
 // socket whose last open descriptor is in flight can be closed under
-// load, and the front would get it dead.
-func handOff(rw http.ResponseWriter, head []byte, c net.Conn) error {
+// load, and the front would get it dead. received runs once, then or after
+// a failure: the front counts the connection by itself from there.
+func handOff(rw http.ResponseWriter, head []byte, c net.Conn, received func()) error {
+	sent := false
+	defer func() {
+		if !sent {
+			received()
+		}
+	}()
 	sc, ok := c.(syscall.Conn)
 	if !ok {
 		return errors.New("cannot hand over this connection")
@@ -211,7 +217,9 @@ func handOff(rw http.ResponseWriter, head []byte, c net.Conn) error {
 	if werr == nil && n < len(head) {
 		_, werr = uc.Write(head[n:])
 	}
+	sent = true
 	go func() {
+		defer received()
 		defer keep.Close()
 		defer uc.Close()
 		uc.CloseWrite() // the end of the answer
@@ -296,7 +304,12 @@ func (w *Web) upgrade(rw http.ResponseWriter, r *http.Request, v VM, port int, e
 	// What the VM sent after its answer goes along.
 	rest, _ := br.Peek(br.Buffered())
 	head.Write(rest)
-	if err := handOff(rw, head.Bytes(), vm); err != nil {
+	busy := w.busy
+	if busy == nil {
+		busy = func(string, int) {}
+	}
+	busy(v.Name, 1) // still, when the request is over
+	if err := handOff(rw, head.Bytes(), vm, func() { busy(v.Name, -1) }); err != nil {
 		log.Printf("web: %s: %v", v.Name, err)
 	}
 }

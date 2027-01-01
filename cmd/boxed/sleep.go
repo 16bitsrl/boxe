@@ -18,8 +18,8 @@ import (
 // A VM that nobody uses goes to sleep: Cloud Hypervisor saves its memory to
 // SleepDir and exits, so it takes no RAM or CPU. It wakes up where it was
 // when someone needs it: `ssh <vm>.boxe`, a web request, `ssh boxe wake`.
-// Waking maps the saved memory copy-on-write, which takes a fraction of a
-// second; pages are read from disk as the VM touches them.
+// Waking reads the memory the VM was using back from disk: a fraction of a
+// second, or about a second per GB.
 
 func (h *Hypervisor) sleepDir(name string) string { return filepath.Join(h.SleepDir, name) }
 
@@ -40,7 +40,11 @@ func (h *Hypervisor) chRemote(name string, args ...string) ([]byte, error) {
 // An error if it does not answer: it does one thing at a time, so it is
 // busy (saving the VM, on a disk that stalls) or stuck.
 func (h *Hypervisor) vmmState(name string) (string, error) {
-	out, err := h.exec(10*time.Second, "ch-remote", "--api-socket", sock(name), "info")
+	return h.vmmStateWithin(name, 10*time.Second)
+}
+
+func (h *Hypervisor) vmmStateWithin(name string, timeout time.Duration) (string, error) {
+	out, err := h.exec(timeout, "ch-remote", "--api-socket", sock(name), "info")
 	if err != nil {
 		return "", err
 	}
@@ -67,6 +71,11 @@ func (h *Hypervisor) Sleep(v VM) error {
 		return err
 	}
 	if state != "Paused" {
+		// A VM that hangs would wake up hung. sshd first: boxe-agent's
+		// connection may still be closing in the memory that is saved.
+		if !h.guestAnswers(v, false) && h.agent(v.Name, "ping", 5*time.Second) != nil {
+			return errGuestSilent
+		}
 		// Not needed to wake up (memory and disk are saved together), but a
 		// copy of a sleeping VM's disk then has everything written so far.
 		h.flush(v)
@@ -148,6 +157,16 @@ func (h *Hypervisor) Unpause(name string) error {
 	return err
 }
 
+// wakeMin is how long restoring any VM may take.
+var wakeMin = 30 * time.Second
+
+// wakeTimeout is how long restoring v may take: its saved memory is at most
+// its RAM, read at 200 MB/s or more.
+func wakeTimeout(v VM) time.Duration {
+	mib, _ := memMiB(v.Mem)
+	return wakeMin + time.Duration(mib)*5*time.Millisecond
+}
+
 // Wake restores a sleeping VM. It is restored paused, and its snapshot is
 // deleted before it runs on: from then on the disk moves on from that
 // memory, which must never come back. If the restore fails, the VM stays
@@ -156,16 +175,30 @@ func (h *Hypervisor) Wake(v VM) error {
 	if !h.Sleeping(v.Name) {
 		return nil
 	}
-	// Paused by a boxed that stopped halfway: it never ran, start over.
 	if h.Running(v.Name) {
+		state, err := h.vmmState(v.Name)
+		if err != nil {
+			return fmt.Errorf("%s is saved, and has a hypervisor that does not answer: %v", v.Name, err)
+		}
+		switch state {
+		case "Running":
+			// It booted after it was saved: its disk has moved on from that
+			// memory.
+			log.Printf("%s runs, and had an older snapshot: deleted", v.Name)
+			return h.forgetSleep(v.Name)
+		case "Paused":
+		default:
+			return fmt.Errorf("%s is saved, and its hypervisor says it is %s", v.Name, state)
+		}
+		// Paused by a boxed that stopped halfway: it never ran, start over.
 		h.run("systemctl", "stop", unit(v.Name))
 	}
 	if err := h.start(v, true); err != nil {
 		h.run("systemctl", "stop", unit(v.Name))
 		return err
 	}
-	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		if out, err := h.chRemote(v.Name, "info"); err == nil && strings.Contains(string(out), `"Paused"`) {
+	for end := time.Now().Add(wakeTimeout(v)); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if state, err := h.vmmStateWithin(v.Name, min(10*time.Second, time.Until(end))); err == nil && state == "Paused" {
 			err := h.forgetSleep(v.Name)
 			if err == nil {
 				_, err = h.chRemote(v.Name, "resume")
@@ -220,7 +253,8 @@ func markSaved(dir string) error {
 }
 
 // retarget points the snapshot of v at its devices as they are now: the
-// zvol may have another /dev/zdN after a host reboot.
+// zvol may have another /dev/zdN after a host reboot. An error if the saved
+// memory is not whole: the hypervisor would take what is missing as zeroes.
 func (h *Hypervisor) retarget(v VM, disk string) error {
 	// One open file, read and rewritten: the hypervisor writes it, so it
 	// must still be readable by the hypervisor, and a regular file.
@@ -239,6 +273,15 @@ func (h *Hypervisor) retarget(v VM, disk string) error {
 	var c map[string]any
 	if err := json.Unmarshal(b, &c); err != nil {
 		return err
+	}
+	memory, _ := c["memory"].(map[string]any)
+	size, _ := memory["size"].(float64)
+	fi, err := os.Lstat(filepath.Join(h.sleepDir(v.Name), "memory-ranges"))
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() || size <= 0 || fi.Size() < int64(size) {
+		return fmt.Errorf("%s: the saved memory is not whole: %d bytes of %.0f", v.Name, fi.Size(), size)
 	}
 	disks, _ := c["disks"].([]any)
 	nets, _ := c["net"].([]any)
@@ -352,7 +395,36 @@ type activity struct {
 	sleepFails int
 	sleepRetry time.Time
 	health     string // "paused" or "unresponsive": it does not run (checkVMM)
-	noAnswer   int    // checks in a row its hypervisor did not answer
+	noAnswer   int    // checks in a row its hypervisor or the VM itself did not answer
+	run        int    // one more each time the VM boots (booted)
+}
+
+// answers tells whether the VM answered when it was last checked. Called
+// with b.actMu held.
+func (a *activity) answers() bool { return a == nil || a.health == "" && a.noAnswer == 0 }
+
+// unused tells whether nobody is connected to the VM. Called with b.actMu
+// held.
+func (a *activity) unused() bool { return a == nil || a.conns+a.front == 0 }
+
+// change marks the VM named name as changing (it boots, goes to sleep,
+// wakes up) until the function it returns is called: who wants to reach it
+// waits for b.mu. All others are reached without it: what takes long for
+// one VM does not hold them up. Called with b.mu held.
+func (b *Box) change(name string) (done func()) {
+	b.actMu.Lock()
+	defer b.actMu.Unlock()
+	if b.changing == nil {
+		b.changing = map[string]int{}
+	}
+	b.changing[name]++
+	return func() {
+		b.actMu.Lock()
+		defer b.actMu.Unlock()
+		if b.changing[name]--; b.changing[name] == 0 {
+			delete(b.changing, name)
+		}
+	}
 }
 
 // A VM that cannot be put to sleep (a disk that stalls, a full one) is not
@@ -389,15 +461,50 @@ func (a *activity) mayRetrySleep(now time.Time) bool {
 	return a == nil || !now.Before(a.sleepRetry)
 }
 
-// noAnswerChecks is how many checks in a row a hypervisor may miss before
-// its VM shows as unresponsive: it is busy while it saves the VM.
+// noAnswerChecks is how many checks in a row a hypervisor or its VM may
+// miss before the VM shows as unresponsive: the hypervisor is busy while it
+// saves the VM, and a VM may be short of CPU or still booting.
 const noAnswerChecks = 3
 
-// checkVMM looks at what v's hypervisor says of it, for a VM that should
-// be running. Paused, it was left so by a sleep or a fork that failed: it
+// agentRetry is how many checks apart boxe-agent in a VM that shows as
+// unresponsive is asked again; sshd is at every check. Cloud Hypervisor
+// v55.0 leaks a descriptor for each vsock connection that a hung VM leaves
+// unanswered, and may end up using a whole CPU (fixed upstream in #9745).
+const agentRetry = 30
+
+var errGuestSilent = errors.New("neither boxe-agent nor sshd in it answers")
+
+// guestAnswers tells whether anything in v answers. The hypervisor of a VM
+// whose kernel crashed still does, and says it is running. Without
+// boxe-agent (an older image) sshd tells: its first byte, or a connection
+// refused or closed, which takes a kernel that works. askAgent false leaves
+// boxe-agent out.
+func (h *Hypervisor) guestAnswers(v VM, askAgent bool) bool {
+	if askAgent && h.agent(v.Name, "ping", 5*time.Second) == nil {
+		return true
+	}
+	c, err := h.dial("tcp", v.IP()+":22", 3*time.Second)
+	if err != nil {
+		return errors.Is(err, syscall.ECONNREFUSED)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, err = c.Read(make([]byte, 1))
+	return !errors.Is(err, os.ErrDeadlineExceeded)
+}
+
+// checkVMM looks at what v's hypervisor says of it, and whether v itself
+// answers, for a VM that should be running. Paused, it was left so by a sleep or a fork that failed: it
 // runs on; with a whole snapshot, its sleep is finished. Its state shows in
 // ls and the panel until it runs.
 func (b *Box) checkVMM(v VM, now time.Time) {
+	b.actMu.Lock()
+	a := b.activityOf(v.Name, now)
+	missed, run, changing := a.noAnswer, a.run, b.changing[v.Name] > 0
+	b.actMu.Unlock()
+	if changing {
+		return
+	}
 	state, err := b.hv.vmmState(v.Name)
 	health := ""
 	switch {
@@ -427,9 +534,14 @@ func (b *Box) checkVMM(v VM, now time.Time) {
 			log.Printf("%s: %s was left paused by a failed sleep or copy: it runs again", v.Owner, v.Name)
 		}
 		b.mu.Unlock()
+	case !b.hv.guestAnswers(v, missed < noAnswerChecks || missed%agentRetry == 0):
+		health, err = "unresponsive", errGuestSilent
 	}
 	b.actMu.Lock()
-	a := b.activityOf(v.Name, now)
+	if b.act[v.Name] != a || a.run != run || b.changing[v.Name] > 0 {
+		b.actMu.Unlock()
+		return // it restarted or slept meanwhile: that was its previous run
+	}
 	if health == "unresponsive" {
 		if a.noAnswer++; a.noAnswer < noAnswerChecks {
 			health = a.health // not yet: as it was
@@ -447,7 +559,7 @@ func (b *Box) checkVMM(v VM, now time.Time) {
 		log.Printf("%s: %s is %s and answers nobody: %v (ssh %s restart %s boots it afresh)", v.Owner, v.Name, health, err, b.name, v.Name)
 	}
 	if health == "" && was == "unresponsive" {
-		log.Printf("%s: the hypervisor of %s answers again", v.Owner, v.Name)
+		log.Printf("%s: %s answers again", v.Owner, v.Name)
 	}
 }
 
@@ -486,7 +598,17 @@ func (b *Box) booted(name string) {
 	b.actMu.Lock()
 	defer b.actMu.Unlock()
 	a := b.activityOf(name, time.Now())
-	*a = activity{conns: a.conns, front: a.front, last: time.Now()}
+	*a = activity{conns: a.conns, front: a.front, last: time.Now(), run: a.run + 1}
+}
+
+// forget drops what boxed knew of a VM that no longer runs. Connections
+// that are not closed yet stay counted. Called with b.actMu held.
+func (b *Box) forget(name string) {
+	if a := b.act[name]; a != nil && a.conns != 0 {
+		*a = activity{conns: a.conns, last: a.last, run: a.run + 1}
+		return
+	}
+	delete(b.act, name)
 }
 
 func (b *Box) activityOf(name string, now time.Time) *activity {
@@ -507,6 +629,8 @@ func (b *Box) syncFront(now time.Time) bool {
 	if b.front == nil {
 		return true
 	}
+	b.frontMu.Lock() // an older answer must not undo a newer one
+	defer b.frontMu.Unlock()
 	open, err := b.front.conns()
 	if err != nil {
 		log.Printf("front: %v", err)
@@ -527,7 +651,7 @@ func (b *Box) syncFront(now time.Time) bool {
 // it for sleepAfter or, woken up for a job, it has been idle for jobIdle
 // since the job's time. Called with b.actMu held.
 func (b *Box) idle(a *activity, now time.Time) bool {
-	if a == nil || a.conns > 0 || a.front > 0 || a.health != "" || !a.mayRetrySleep(now) {
+	if a == nil || !a.unused() || !a.answers() || !a.mayRetrySleep(now) {
 		return false
 	}
 	if !a.job.IsZero() {
@@ -553,7 +677,7 @@ func (b *Box) sleepIdle(now time.Time) {
 	for _, v := range vms {
 		if b.hv.State(v.Name) != "running" {
 			b.actMu.Lock()
-			delete(b.act, v.Name)
+			b.forget(v.Name)
 			b.actMu.Unlock()
 			continue
 		}
@@ -593,6 +717,7 @@ func (b *Box) sleepIfIdle(v VM, now time.Time) {
 	schedule := b.schedule(v, 5*time.Second)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	defer b.change(v.Name)() // before the last look: who comes later waits
 	b.actMu.Lock()
 	a := b.act[v.Name]
 	idle, job := b.idle(a, now), a != nil && !a.job.IsZero()
@@ -619,12 +744,13 @@ func (b *Box) sleepIfIdle(v VM, now time.Time) {
 // boxe-agent said is scheduled in v) runs: WakeLoop wakes v up for it.
 // Called with b.mu held.
 func (b *Box) sleep(v VM, schedule string, now time.Time) error {
+	defer b.change(v.Name)()
 	if err := b.hv.Sleep(v); err != nil {
 		b.sleepFailed(v, now, err)
 		return err
 	}
 	b.actMu.Lock()
-	delete(b.act, v.Name)
+	b.forget(v.Name)
 	b.actMu.Unlock()
 	next, what := nextJob(schedule, now)
 	if err := b.store.SetNextJob(v.Name, next, schedule); err != nil {
@@ -634,6 +760,25 @@ func (b *Box) sleep(v VM, schedule string, now time.Time) error {
 		log.Printf("%s: %s wakes up at %s for %s", v.Owner, v.Name, next.Add(-wakeLead).Local().Format(time.DateTime), what)
 	}
 	return nil
+}
+
+// sleepForRoom puts v to sleep to make room, unless someone reaches it
+// meanwhile, or used it less than idle ago. Called with b.mu held.
+func (b *Box) sleepForRoom(v VM, idle time.Duration, now time.Time) error {
+	schedule := b.schedule(v, time.Second) // under b.mu: boxe-agent gets little time
+	defer b.change(v.Name)()
+	// Who comes from now on waits. Who came before is counted here, then by
+	// the front once it has the connection: here, the front, and here again.
+	unused := func() bool {
+		b.actMu.Lock()
+		defer b.actMu.Unlock()
+		a := b.act[v.Name]
+		return a.unused() && (a == nil || now.Sub(a.last) >= idle)
+	}
+	if !unused() || !b.syncFront(now) || !unused() {
+		return errors.New("in use again")
+	}
+	return b.sleep(v, schedule, now)
 }
 
 // SleepLoop records what VMs use and puts idle ones to sleep, every so
@@ -684,8 +829,20 @@ func (b *Box) wakeVM(v VM) error {
 	return b.wakeIf(v.Name, v.same)
 }
 
-// wakeIf wakes the VM named name if it sleeps and ok says so.
+// wakeIf wakes the VM named name if it sleeps and ok says so. For one that
+// is awake it does not wait for what goes on with other VMs. Who is about
+// to connect to the VM counts as using it (busy) before calling: otherwise
+// it could go to sleep in between.
 func (b *Box) wakeIf(name string, ok func(VM) bool) error {
+	if v, err := b.store.Get(name); err != nil || !ok(v) {
+		return nil // whoever called reports what is wrong
+	}
+	b.actMu.Lock()
+	changing := b.changing[name] > 0
+	b.actMu.Unlock()
+	if !changing && !b.hv.Sleeping(name) {
+		return nil
+	}
 	b.mu.Lock()
 	v, err := b.store.Get(name)
 	if err == nil && !ok(v) {
@@ -700,7 +857,9 @@ func (b *Box) wakeIf(name string, ok func(VM) bool) error {
 		return err
 	}
 	start := time.Now()
+	done := b.change(name)
 	err = b.hv.Wake(v)
+	done()
 	b.mu.Unlock()
 	if err != nil {
 		log.Printf("%s: wake %s: %v", v.Owner, name, err)
@@ -746,7 +905,7 @@ func (b *Box) makeUserRoom(v VM) error {
 		}
 		m, _ := memMiB(o.Mem)
 		awake += m
-		if a := b.act[o.Name]; a == nil || a.conns+a.front == 0 {
+		if a := b.act[o.Name]; a.unused() && a.answers() {
 			if a != nil {
 				last[o.Name] = a.last
 			}
@@ -764,8 +923,7 @@ func (b *Box) makeUserRoom(v VM) error {
 		if b.hv.State(o.Name) != "running" {
 			continue
 		}
-		// Under b.mu: boxe-agent gets little time.
-		if err := b.sleep(o, b.schedule(o, time.Second), time.Now()); err != nil {
+		if err := b.sleepForRoom(o, 0, time.Now()); err != nil {
 			log.Printf("%s: sleep %s: %v", o.Owner, o.Name, err)
 			continue
 		}
@@ -810,7 +968,7 @@ func (b *Box) makeHostRoom(v VM, keep string) error {
 		m, _ := memMiB(o.Mem)
 		awake += m
 		a := b.act[o.Name]
-		if a != nil && a.conns+a.front == 0 && now.Sub(a.last) >= roomIdle &&
+		if a != nil && a.unused() && a.answers() && now.Sub(a.last) >= roomIdle &&
 			o.Name != keep && !o.KeepAwake && b.hv.SleepDir != "" && synced && a.mayRetrySleep(now) {
 			last[o.Name] = a.last
 			idle = append(idle, o)
@@ -825,7 +983,7 @@ func (b *Box) makeHostRoom(v VM, keep string) error {
 		if b.hv.State(o.Name) != "running" {
 			continue
 		}
-		if err := b.sleep(o, b.schedule(o, time.Second), now); err != nil {
+		if err := b.sleepForRoom(o, roomIdle, now); err != nil {
 			log.Printf("%s: sleep %s: %v", o.Owner, o.Name, err)
 			continue
 		}
@@ -861,6 +1019,9 @@ func (b *Box) cmdSleep(o output, user string, args []string) error {
 	now := time.Now()
 	if err := b.sleep(v, schedule, now); err != nil {
 		log.Printf("%s: sleep %s: %v", user, v.Name, err)
+		if errors.Is(err, errGuestSilent) {
+			return fmt.Errorf("%s does not answer, and would wake up the same: ssh %s restart %s boots it afresh", v.Name, b.name, v.Name)
+		}
 		return hostErrorf("could not put %s to sleep: %v", v.Name, err)
 	}
 	log.Printf("%s: put %s to sleep", user, v.Name)

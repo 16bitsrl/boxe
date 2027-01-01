@@ -140,7 +140,7 @@ func (w *Web) acceptWS(rw http.ResponseWriter, r *http.Request, vm string) (*web
 		rw.Write(fake.body.Bytes())
 		return nil, err
 	}
-	if err := handOff(rw, fake.head.Bytes(), theirs); err != nil {
+	if err := handOff(rw, fake.head.Bytes(), theirs, func() {}); err != nil {
 		c.CloseNow()
 		return nil, err
 	}
@@ -300,11 +300,12 @@ func termCommand(session string) string {
 // openShell is Web.shell: a pty in v, trusting only v's own host key (a VM
 // that takes its name and address after it is deleted has another).
 func (b *Box) openShell(ctx context.Context, w *Web, v VM, session string, cols, rows int) (vmTerm, error) {
-	b.mu.RLock()
 	hostKey, err := b.hv.hostKey(v.Name)
-	b.mu.RUnlock()
 	if err != nil {
 		return nil, err
+	}
+	if cur, err := b.store.Get(v.Name); err != nil || !cur.same(v) {
+		return nil, fmt.Errorf("%s changed meanwhile: try again", v.Name)
 	}
 	pub, _, _, _, err := gossh.ParseAuthorizedKey([]byte(hostKey))
 	if err != nil {

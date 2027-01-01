@@ -347,6 +347,10 @@ func (f *Front) directTCPIP(srv *ssh.Server, conn *gossh.ServerConn, newChan gos
 		return
 	}
 	msg, _ := io.ReadAll(io.LimitReader(res.Body, 1<<10))
+	name := res.Header.Get(frontVMHeader)
+	if vm != nil {
+		f.count(name, 1) // before boxed, told by c closing, stops counting it
+	}
 	c.Close()
 	if vm == nil {
 		reason := gossh.ConnectionFailed
@@ -359,11 +363,10 @@ func (f *Front) directTCPIP(srv *ssh.Server, conn *gossh.ServerConn, newChan gos
 	ch, reqs, err := newChan.Accept()
 	if err != nil {
 		vm.Close()
+		f.count(name, -1)
 		return
 	}
 	go gossh.DiscardRequests(reqs)
-	name := res.Header.Get(frontVMHeader)
-	f.count(name, 1)
 	go func() {
 		pipe(ch, vm)
 		f.count(name, -1)
@@ -517,7 +520,9 @@ func (f *Front) upgrade(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, restarting+".", http.StatusBadGateway)
 		return
 	}
-	c.Close() // boxed may let go of its copy of vm: it is ours
+	f.count(name, 1)
+	defer f.count(name, -1)
+	c.Close() // boxed may let go of its copy of vm, and stop counting it: it is ours
 	client, cbuf, err := http.NewResponseController(rw).Hijack()
 	if err != nil {
 		return
@@ -537,8 +542,6 @@ func (f *Front) upgrade(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	f.count(name, 1)
-	defer f.count(name, -1)
 	pipe(client, vm)
 }
 

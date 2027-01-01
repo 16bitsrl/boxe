@@ -287,7 +287,6 @@ func (b *Box) computer(w io.Writer, user string, c computerCmd) error {
 	if err != nil {
 		return err
 	}
-	b.busy(v.Name, 1)
 	defer b.busy(v.Name, -1)
 	out, err := b.hv.inVMWithKey(v, hostKey, execTimeout, c.vmCommand())
 	var exit interface{ ExitCode() int }
